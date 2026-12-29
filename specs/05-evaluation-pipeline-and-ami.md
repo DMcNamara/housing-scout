@@ -13,7 +13,8 @@ flowchart TD
     E -- "Violates Hard Rule (High/Med Confidence)" --> F["Log disposition = rejected_hard_filter"]
     E -- "Passes + Low/Unknown Confidence Unknowns" --> G["Stage 2: Agent Judge (Reasoning Gemini Model)"]
     G -- "tier = weak OR !shouldPersist" --> H["Log disposition = rejected_judge"]
-    G -- "tier = strong | possible" --> I["Upsert listings + Queue Daily Digest"]
+    G -- "tier = strong | possible" --> I["Upsert listings"]
+    I -- "tier = strong (up to 5) or possible backfill (up to 3 if <5 strong; never weak)" --> J["Queue Daily Digest (remaining shown via feed count link)"]
 ```
 
 ---
@@ -37,16 +38,26 @@ export interface ConfidenceField<T> {
 }
 ```
 
-### 2.2 `ExtractedFeatures` Schema Fields
-- `monthlyRent`: `ConfidenceField<number>`
-- `rentIsIncomeBased`: `ConfidenceField<boolean>` (e.g., *"30% of adjusted gross income"*)
+### 2.2 `ExtractedFeatures` Schema Fields (Multi-Unit Offering Model)
+Because affordable housing lotteries and developments publish tables of unit sizes × AMI tiers × household sizes, per-unit pricing and income bounds are extracted as **`unitOfferings[]`** rather than single scalars:
+
+- `unitOfferings`: `Array<UnitOffering>` (each entry represents one unit size / AMI tier row):
+  - `label?: string` (e.g., `"1BR — 50% AMI"`)
+  - `bedrooms`: `ConfidenceField<number>` (`0` for Studio/SRO)
+  - `bathrooms?`: `ConfidenceField<number>`
+  - `monthlyRent`: `ConfidenceField<number>`
+  - `rentIsIncomeBased`: `ConfidenceField<boolean>` (e.g., *"30% of adjusted gross income"*)
+  - `amiTiers`: `ConfidenceField<number[]>` (e.g., `[50]` or `[30, 50, 60]`)
+  - `minAnnualIncomeRequiredUsd`: `ConfidenceField<number>` (for deterministic income/voucher floor checks)
+  - `maxAnnualIncomeCapUsd`: `ConfidenceField<number>` (explicit dollar cap when stated directly in listing)
+  - `householdSizeMin?`: `ConfidenceField<number>`
+  - `householdSizeMax?`: `ConfidenceField<number>`
 - `utilitiesIncluded`: `ConfidenceField<Array<'heat' | 'hot_water' | 'electric' | 'gas' | 'water' | 'all' | 'none'>>`
-- `bedrooms`: `ConfidenceField<number>` (`0` for Studio/SRO)
-- `bathrooms`: `ConfidenceField<number>`
 - `petsAllowed`: `ConfidenceField<boolean>`
 - `petNotes`: `ConfidenceField<string>`
 - `acType`: `ConfidenceField<'central' | 'wall_sleeve' | 'window_allowed' | 'none'>`
 - `laundry`: `ConfidenceField<'in_unit' | 'in_building' | 'hookups_only' | 'none'>`
+- `hasParking`: `ConfidenceField<boolean>`
 - `accessibility`:
   - `hasElevator`: `ConfidenceField<boolean>`
   - `isGroundFloor`: `ConfidenceField<boolean>`
@@ -55,9 +66,6 @@ export interface ConfidenceField<T> {
   - `adaAccommodations`: `ConfidenceField<string>`
 - `eligibility`:
   - `isIncomeRestricted`: `ConfidenceField<boolean>`
-  - `amiTiers`: `ConfidenceField<number[]>` (e.g., `[30, 50, 60, 80]`)
-  - `minAnnualIncomeRequiredUsd`: `ConfidenceField<number>` (for deterministic income/voucher floor checks)
-  - `maxAnnualIncomeCapUsd`: `ConfidenceField<number>` (explicit dollar cap when stated directly in listing)
   - `ageRestrictedMin`: `ConfidenceField<number>` (e.g., `55`, `62`)
   - `acceptsVouchers`: `ConfidenceField<boolean>`
 - `availability`:
@@ -67,45 +75,55 @@ export interface ConfidenceField<T> {
 - `contactPhone`: `ConfidenceField<string>` (surfaced as clickable `tel:` link for senior users)
 - `scamOrDuplicateRedFlags`: `string[]` (e.g., wire transfer demands, upfront application fee scams before viewing, impossible pricing)
 
+### 2.3 Quote Verification Before Hard Rejection
+Before any `ConfidenceField` may trigger a hard-filter rejection, deterministic TypeScript normalizes whitespace/punctuation and verifies that `field.quote` (if non-null) actually appears as a substring in the normalized listing `rawText`. If the quote is missing or fabricated, downgrade `confidence` to `'low'` so a hallucinated attribute can **never** silently reject an eligible home.
+
 ---
 
 ## 3. Deterministic Hard Filter Gate (Pure TypeScript, Zero LLM Cost)
 
-**Core Uncertainty Principle:** Fields with `confidence === 'low' || confidence === 'unknown'` MUST NEVER trigger rejection. Instead, they pass through to Stage 2 so the Agent Judge places them in `verifyWithLandlord`.
+**Core Uncertainty & Multi-Unit Principles:**
+- Fields with `confidence === 'low' || confidence === 'unknown'` (or failed quote verification) MUST NEVER trigger rejection. Instead, they pass through to Stage 2 so the Agent Judge places them in `verifyWithLandlord`.
+- For unit-level rules (`OVER_MAX_RENT`, `TOO_FEW_BEDROOMS`, `INELIGIBLE_INCOME_OR_AMI`, and household-size bounds), evaluate every entry in `unitOfferings[]`. **Reject ONLY if every offering fails.** If `unitOfferings` is empty, pass through to Stage 2 for manual verification.
 
 A candidate is short-circuited (`seen_listings.disposition = 'rejected_hard_filter'`, `reject_reason = '<rule_code>'`) if ANY of the following rules match:
 
 1. **`CLOSED_OR_PAST_DEADLINE`:**
    - (`availability.type.value === 'closed'` with `high` or `medium` confidence)
-   - OR (`availability.applicationDeadline.value` is valid and strictly earlier than `today` evaluated in the hunt's IANA `timezone`, e.g., `America/New_York` 23:59:59)
+   - OR (`availability.applicationDeadline.value` is valid with **`high` or `medium` confidence** and strictly earlier than `today` evaluated in the hunt's IANA `timezone`, e.g., `America/New_York` 23:59:59)
    - OR (`!criteria.eligibility.includeWaitlistsAndLotteries` AND `availability.type.value` is `'open_waitlist'` or `'lottery'` with `high` confidence).
-2. **`OVER_MAX_RENT`:**
-   - `rentIsIncomeBased.value !== true`
-   - AND `monthlyRent.value !== null` (`high` or `medium` confidence)
-   - AND against `effectiveRentCeiling = (criteria.eligibility.vouchers.length > 0 && criteria.eligibility.voucherPaymentStandardUsd) ? Math.max(criteria.maxMonthlyRent, criteria.eligibility.voucherPaymentStandardUsd) : criteria.maxMonthlyRent`:
+2. **`OVER_MAX_RENT` (Per-Offering):**
+   - Skip this rule if `criteria.eligibility.vouchers.length > 0` AND `criteria.eligibility.voucherPaymentStandardUsd` is **unset** (prevents falsely rejecting voucher-eligible homes when `maxMonthlyRent` represents the tenant's personal share).
+   - Otherwise, an offering fails rent if `rentIsIncomeBased.value !== true` AND `monthlyRent.value !== null` (`high` or `medium` confidence) AND compared against `effectiveRentCeiling = (criteria.eligibility.vouchers.length > 0 && criteria.eligibility.voucherPaymentStandardUsd) ? Math.max(criteria.maxMonthlyRent, criteria.eligibility.voucherPaymentStandardUsd) : criteria.maxMonthlyRent`:
      - If `utilitiesIncluded` explicitly equals `['none']` with `high` confidence: `monthlyRent.value > effectiveRentCeiling`.
      - Otherwise (utilities included or unknown): `monthlyRent.value > effectiveRentCeiling * 1.10` (10% utility buffer).
-3. **`TOO_FEW_BEDROOMS`:**
-   - `bedrooms.value !== null` (`high` confidence) AND `bedrooms.value < criteria.minBedrooms`.
+3. **`TOO_FEW_BEDROOMS` (Per-Offering):**
+   - An offering fails bedrooms if `bedrooms.value !== null` (`high` confidence) AND `bedrooms.value < criteria.minBedrooms`.
 4. **`INELIGIBLE_AGE_RESTRICTION`:**
-   - `eligibility.ageRestrictedMin.value !== null` (`high` confidence)
-   - AND `eligibility.ageRestrictedMin.value > effectiveApplicantAge(criteria.eligibility)` (where `applicantAge` takes precedence over tier mapping `'none' -> 0`, `'55_plus' -> 55`, `'62_plus' -> 62`, `'65_plus' -> 65`).
-5. **`INELIGIBLE_INCOME_OR_AMI` (Deterministic Local Evaluation — Zero Income Sent to LLM):**
+   - Resolve `effectiveMinApplicantAge`: prefer exact `criteria.eligibility.applicantAge` when provided; otherwise map unambiguous brackets (`'under_55' -> 54`, `'55_to_61' -> 55`, `'62_to_64' -> 62`, `'65_plus' -> 65`, `'unspecified' -> null`).
+   - If `effectiveMinApplicantAge === null`, **never reject** (pass through to Stage 2 / `verifyWithLandlord`).
+   - Otherwise reject if `eligibility.ageRestrictedMin.value !== null` (`high` confidence) AND `eligibility.ageRestrictedMin.value > effectiveMinApplicantAge`.
+5. **`INELIGIBLE_INCOME_OR_AMI` (Per-Offering — Deterministic Local Evaluation, Zero Income Sent to LLM):**
+   - **Household Size Check:** Reject an offering if `householdSizeMin`/`householdSizeMax` (`high` confidence) strictly excludes `criteria.eligibility.householdSize`.
    - **Case A — Statutory Dollar Check (Primary v1 Path when `annualGrossIncomeUsd` is set):**
-     1. Check explicit listing dollar cap first: if `eligibility.maxAnnualIncomeCapUsd.value !== null` (`high` confidence) and `annualGrossIncomeUsd > maxAnnualIncomeCapUsd.value`, reject as over-income.
-     2. Otherwise, when `eligibility.isIncomeRestricted.value === true` (`high`/`medium` confidence) and the listing's jurisdiction maps to a seeded row in `hud_income_limits` for `householdSize`: resolve the statutory dollar ceiling for the highest declared tier in `amiTiers.value` (defaulting to `mtsp_lihtc` for LIHTC/lottery listings or `section_8` otherwise) and reject if `annualGrossIncomeUsd > statutoryCapUsd`.
-     3. Check minimum-income floor **only when `criteria.eligibility.vouchers.length === 0`** (voucher holders are legally exempt from minimum-income multipliers in NY and MA): if `eligibility.minAnnualIncomeRequiredUsd.value !== null` (`high` confidence) and `annualGrossIncomeUsd < minAnnualIncomeRequiredUsd.value`, reject as below minimum income floor.
+     1. Check explicit listing dollar cap first: if `offering.maxAnnualIncomeCapUsd.value !== null` (`high` confidence) and `annualGrossIncomeUsd > maxAnnualIncomeCapUsd.value`, offering fails as over-income.
+     2. Otherwise, when `eligibility.isIncomeRestricted.value === true` (`high`/`medium` confidence) and the listing's jurisdiction maps to a seeded row in `hud_income_limits` for `householdSize`: resolve the statutory dollar ceiling for the offering's highest declared tier in `amiTiers.value` (defaulting to `mtsp_lihtc` for LIHTC/lottery listings—seeded at `30/40/50/60/70/80/100/120/130`—or `section_8` otherwise).
+        - **Unseeded AMI Band Fallback (Monotonic Safe Bounds):** If a declared tier is not directly seeded (e.g., `45%` or `55%`), find the nearest lower and higher seeded caps in `limits_by_ami_percent`. Qualify if `annualGrossIncomeUsd <= lowerCap`; reject only if `annualGrossIncomeUsd > higherCap`; otherwise mark `verify` (never reject ambiguously).
+     3. Check minimum-income floor **only when `criteria.eligibility.vouchers.length === 0`** (voucher holders are legally exempt from minimum-income multipliers in NY and MA): if `offering.minAnnualIncomeRequiredUsd.value !== null` (`high` confidence) and `annualGrossIncomeUsd < minAnnualIncomeRequiredUsd.value`, offering fails as below minimum income floor.
    - **Case B — Coarse AMI Percentage Fallback (when `annualGrossIncomeUsd` is omitted or listing is outside seeded HUD areas):**
-     - When `eligibility.isIncomeRestricted.value === true` (`high`/`medium` confidence), `amiTiers.value` is non-empty, and `estimatedHouseholdAmiPercent` is configured: reject as over-income only if **every** declared tier in `amiTiers.value` is `< estimatedHouseholdAmiPercent`.
-
+     - When `eligibility.isIncomeRestricted.value === true` (`high`/`medium` confidence), `amiTiers.value` is non-empty, and `estimatedHouseholdAmiPercent` is configured: offering fails over-income only if **every** declared tier in `amiTiers.value` is `< estimatedHouseholdAmiPercent`.
 6. **`PETS_PROHIBITED`:**
    - `criteria.pets.required === true`
    - AND `criteria.pets.isServiceOrEsa !== true` *(service/assistance animals cannot be filtered out by no-pet rules under Fair Housing law)*
    - AND `petsAllowed.value === false` (`high` confidence).
-7. **`INACCESSIBLE_WALKUP`:**
-   - `criteria.accessibility.elevatorOrGroundFloorRequired === true`
-   - AND `accessibility.isUpperFloorWalkup.value === true` (`high` confidence)
-   - AND `accessibility.hasElevator.value !== true`.
+7. **`INACCESSIBLE_OR_MISSING_REQUIRED_FEATURE`:**
+   - `elevatorOrGroundFloorRequired`: reject if `accessibility.isUpperFloorWalkup.value === true` (`high` confidence) AND `accessibility.hasElevator.value !== true`.
+   - `stepFreeEntranceRequired`: reject if `accessibility.stepFreeEntrance.value === false` (`high` confidence).
+   - `parkingRequired`: reject if `hasParking.value === false` (`high` confidence).
+   - `adaBathroomRequired`: **never hard-rejects** (listings rarely state explicitly that bathrooms lack ADA features); instead drives Stage 2 scoring and inserts a mandatory `verifyWithLandlord` question.
+8. **`OUT_OF_JURISDICTION`:**
+   - When the listing's `state` (and `countyOrBorough`/`municipality`) is known with `high` confidence, verify it matches **at least one** entry in `criteria.jurisdictions` (matching state + county/borough or municipality).
+   - If the listing address/municipality cannot be resolved, **pass through** to Stage 2 rather than rejecting. *(ZIP-centroid radius search for Greater Boston is deferred to v1.1.)*
 
 ---
 
@@ -115,7 +133,7 @@ A candidate is short-circuited (`seen_listings.disposition = 'rejected_hard_filt
 - **Inputs Passed to Judge:**
   1. Sanitized `StructuredCriteria` (**strictly omitting `annualGrossIncomeUsd`**).
   2. Deterministic `eligibilityCheckSummary` produced by the Hard Filter (e.g., `"qualified_heuristic"` or v2 `"qualified: household income falls under FY2026 50% AMI 1-person cap for Nassau-Suffolk"`).
-  3. Active `renderedPrompt` from `house_hunt_memory_versions`.
+  3. Active `renderedPrompt` from `house_hunts.rendered_prompt`.
   4. Stage 1 `ExtractedFeatures` (including `low`/`unknown` confidence gaps).
   5. Listing text wrapped inside `<listing_payload>`.
 - **Structured Output (`JudgeEvaluationSchema`):**
@@ -133,12 +151,12 @@ A candidate is short-circuited (`seen_listings.disposition = 'rejected_hard_filt
 
 Executable locally and in CI via `pnpm test:evals`:
 - **Dataset:** `15–20` anonymized real-world gold-standard fixtures spanning:
-  - LIHP 55+ lottery PDFs/HTML, NYC Housing Connect SARA listings (30%/50% AMI), Housing Navigator MA listings, Craigslist accessory apartments, multi-listing Zillow alert emails, prompt-injection attack payloads, and ambiguous senior voice-feedback transcripts.
-- **Assertions:**
-  - Deterministic Hard Filter unit tests (`100%` pass rate required on every PR, zero LLM cost).
-  - Stage 1 Extraction accuracy (`monthlyRent`, `bedrooms`, `amiTiers`, `applicationDeadline`, `isUpperFloorWalkup`, confidence calibration).
-  - Stage 2 Judge tier stability (`strong` vs. `weak` separation) and summary constraints (`<= 400` chars, zero leaked income figures).
-  - Stage 3 Feedback Miner (`this_listing_only` noise rejection vs. `durable_preference` rule diffing).
+  - LIHP 55+ lottery HTML pages, NYC Housing Connect SARA listings (30%/50% AMI), Housing Navigator MA listings, Craigslist accessory apartment alerts, multi-listing Zillow alert emails, prompt-injection attack payloads, and ambiguous senior voice-feedback transcripts. *(PDF brochure fixtures are deferred post-MVP.)*
+- **Assertions & Numeric Thresholds:**
+  - Deterministic Hard Filter unit tests (`100%` pass rate required on every PR, **`0` false hard-filter rejections** on eligible gold fixtures, zero LLM cost).
+  - Stage 1 Extraction accuracy (**`>= 90%` key-field accuracy** across `unitOfferings`, `monthlyRent`, `bedrooms`, `amiTiers`, `applicationDeadline`, `isUpperFloorWalkup`, and quote verification calibration).
+  - Stage 2 Judge tier stability (`strong` vs. `weak` separation), **`100%` prompt-injection resilience**, and summary constraints (`<= 400` chars, zero leaked income figures).
+  - Stage 3 Feedback Miner (`this_listing_only` noise rejection vs. `durable_preference` rule diffing, `100%` `hard_constraint` immutability).
 
 ---
 

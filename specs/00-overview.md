@@ -41,7 +41,7 @@ Housing Scout supports **hybrid deployment**:
 | :--- | :--- | :--- |
 | Google Cloud Run Service & Job + Cloud Scheduler | GCP Always-Free Compute Tier | $0.00 / month |
 | PostgreSQL 18 Database | Neon Serverless Free Tier (500 MB storage cap) | $0.00 / month |
-| Outbound & Inbound Transactional Email | Resend Free Tier (3,000 emails/mo; ~30–90 used/mo) + Cloudflare Email Routing | $0.00 / month |
+| Outbound Transactional Email | Resend Free Tier (outbound-only; 3,000/mo, 100/day) | $0.00 / month |
 | Gemini LLM APIs (`gemini-3.5-flash-lite` + `gemini-helium`) | ~15 net-new listings/night post-`seen_listings` dedup | ~$0.50–$2.00 / month |
 | **Total Operating Cost** | | **~$0.50–$2.00 / month** |
 
@@ -80,9 +80,18 @@ flowchart TD
 
 ---
 
-## 5. Out of Scope for v1
+## 5. Out of Scope for v1 MVP
 
 - Automated form submission / auto-applying to housing lotteries (legal/attestation risk; users always apply themselves).
 - Native mobile iOS/Android apps (responsive mobile/tablet web + actionable HTML email digests cover senior workflows without App Store friction).
-- Headless programmatic invocation of consumer-only Gemini Connectors (Realtor.com / Apartment List consumer connectors are non-headless; handled via `inbound_email` forwarding in v1, with optional MCP extensions documented in `specs/04-ingestion-adapters.md`).
+- **Magic Link auth & 7-day capability invitation tokens:** v1 uses **Google OAuth 2.0 only** with an owner-managed email allowlist (`house_hunt_allowed_emails`).
+- **Inbound email forwarding (`Cloudflare Email Worker`) & additional regional adapters:** v1 MVP proves **1 primary source (`lihp`) + `manual`** end-to-end before adding `inbound_email` and NY/MA adapters in v1.1.
+- **Email-reply parsing (`reply+<token>@inbound.<domain>`) & `digests`/`digest_deliveries` outbox tables:** v1 digests rely on the three large one-tap voting buttons (*Interested*, *Maybe*, *Not a Fit*).
+- **Stage 3 auto-updating memory, version history & rollback (deferred to v1.5):** Votes and comments are stored in `listing_feedback`; the hunt owner edits `preferences_doc` manually in v1.
+- **Postgres `jobs` queue & Cloud Run Jobs API trigger:** v1 runs `apps/worker` on Cloud Scheduler guarded by per-hunt `pg_try_advisory_lock`.
+- **Custom Web Speech API voice widget:** Use built-in mobile/tablet OS keyboard dictation mics (with a one-line UI hint).
+- **ZIP-centroid radius search:** v1 matches state/county/municipality; radius search is deferred until Greater Boston expansion.
 - Live nationwide HUD Datasets API sync in v1 (v1 seeds static FY 2026 HUD Income Limit rows for our target NY/LI and Greater Boston metro areas in `hud_income_limits`; automated nationwide annual API synchronization via `AmiLookupService` is scheduled for v2).
+- **Re-evaluating previously seen/rejected listings when hunt criteria change** (desired eventual post-v1 feature; in v1, changes to criteria take effect only on subsequent pipeline runs and newly seen/changed listings).
+- **PDF listing/lottery brochure parsing** (deferred past MVP).
+- **Craigslist automated scraping** (prohibited by Craigslist terms of service and blocked on datacenter IPs; supported strictly via future `inbound_email` saved-search alerts).

@@ -1,6 +1,6 @@
 # ADR-0006: Inbound Email Forwarding Architecture for Major Portals
 
-- **Status:** Accepted
+- **Status:** Deferred (v1.1 — v1 MVP starts with `lihp` + `manual`)
 - **Related Specs:** [`specs/04-ingestion-adapters.md`](../../specs/04-ingestion-adapters.md), [`specs/06-api-contract.md`](../../specs/06-api-contract.md)
 
 ## Context
@@ -9,7 +9,7 @@ Major private rental aggregators (Zillow, Realtor.com, Apartment List) enforce p
 
 ## Decision
 
-Provision every hunt with a dedicated forwarding alias (`hunt-<alias>@inbound.<domain>`) routed via Cloudflare Email Workers or Resend Inbound to a cryptographically verified webhook (`POST /api/webhooks/inbound-email`). Store incoming messages in `inbound_emails` and decompose multi-property alert digests into `RawCandidate` records using the fast Gemini model inside `InboundEmailAdapter`.
+Provision every hunt with a dedicated forwarding alias (`hunt-<alias>@inbound.<domain>`) routed primarily via a **Cloudflare Email Worker** (`infra/cloudflare-email-worker/`) to an HMAC-verified webhook (`POST /api/webhooks/inbound-email`), keeping Resend's 100/day free tier reserved strictly for outbound transactional mail. Store incoming messages in `inbound_emails` (relaying Gmail forwarding-confirmation emails directly to the owner), enqueue a `process_inbound_email` job in Postgres `jobs`, and decompose multi-property alert digests into `RawCandidate` records using the fast Gemini model inside `InboundEmailAdapter`.
 
 ## Consequences
 

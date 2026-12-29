@@ -14,6 +14,7 @@ export interface RawCandidate {
   title: string;
   rawText: string;               // Plain-text body (HTML tags stripped, max 32 KB)
   address?: string;
+  unitNumber?: string;           // Optional unit/apt designator for dedup disambiguation
   municipality?: string;
   state?: string;                // e.g. 'NY' | 'MA'
   postalCode?: string;           // 5-digit US ZIP code (e.g. '11530', '11102')
@@ -41,30 +42,35 @@ export interface IngestionAdapter {
 
 ## 2. Source Adapter Catalog
 
+> **MVP Rollout Note:** v1 MVP ships with `lihp` and `manual`; `inbound_email` (Cloudflare Email Worker + Gmail forwarding relay + LLM splitter) and additional regional adapters (`nys_housing`, `nyc_housing_connect`, `housing_navigator_ma`) are deferred to v1.1, and PDF brochure parsing is deferred post-MVP.
+
 | `adapterType` | Target Region / Portals | Mechanism | Implementation & Resilience Notes |
 | :--- | :--- | :--- | :--- |
-| `inbound_email` | Zillow, Realtor.com, Apartment List, Craigslist alerts, NYC Housing Connect emails | `hunt-<alias>@inbound.<domain>` -> `POST /api/webhooks/inbound-email` -> `inbound_emails` -> fast LLM email splitter | Auto-provisioned on every hunt; $0 cost; zero anti-bot blocking. Marks `inbound_emails.processed_at` after candidate extraction. |
-| `lihp` | Long Island (Nassau & Suffolk Counties) | Direct HTTPS `fetch` + `cheerio` HTML parser on `lihp.org/rentals/` and lottery detail pages | Primary source for Nassau/Suffolk affordable rentals, workforce housing, and 55+ senior lotteries. Polite rate limit (`<= 1 req/sec`) + descriptive User-Agent. |
-| `nys_housing` | Long Island + New York Statewide | Direct HTTP/JSON queries against `HousingSearch.ny.gov` endpoints (Playwright fallback in worker image only if required) | NYS HCR state-supervised affordable developments and open waitlists. Keep Playwright out of the `apps/api` container target (see `specs/08-observability-security-and-ops.md`). |
-| `nyc_housing_connect` | Queens, Brooklyn (NYC Metro) | NYC Open Data (Socrata REST JSON API on `data.cityofnewyork.us`) + `inbound_email` alerts | Critical channel for Senior Affordable Rental Apartments (SARA) and NYC HPD lotteries. Prefer official Socrata JSON dataset over DOM scraping. |
-| `housing_navigator_ma` | Massachusetts (Boston + 50-mile radius / statewide) | HTTPS JSON queries against Housing Navigator MA search endpoints | Covers 4,000+ income-restricted MA properties and open lotteries/waitlists. |
-| `craigslist` | Long Island, Queens, Brooklyn, Greater Boston | Regional search / feed HTTP GET parser + recommended fallback via Craigslist saved-search email alerts (`inbound_email`) | Captures private-landlord accessory apartments. Note: Craigslist frequently blocks GCP datacenter IPs (`403`); surface clear status in `ingestion_sources.last_error` and guide users to forward Craigslist email alerts if blocked. |
-| `manual` | Arbitrary listing URL or pasted text | Synchronous `POST /api/hunts/:huntId/listings/manual` | Supports ad-hoc candidate entry by `editor+` collaborators and end-to-end integration tests. |
+| `inbound_email` | Zillow, Realtor.com, Apartment List, Craigslist saved-search alerts, NYC Housing Connect emails | `hunt-<alias>@inbound.<domain>` -> Cloudflare Email Worker (`infra/cloudflare-email-worker/`) -> `POST /api/webhooks/inbound-email` -> `inbound_emails` -> fast LLM email splitter | Auto-provisioned on every hunt; $0 cost; zero anti-bot blocking. Marks `inbound_emails.processed_at` after candidate extraction. |
+| `lihp` | Long Island (Nassau & Suffolk Counties) | Direct HTTPS `fetch` + `cheerio` HTML parser on `lihp.org/rentals/` and lottery detail pages | Primary v1 regional source for Nassau/Suffolk affordable rentals, workforce housing, and 55+ senior lotteries. Polite rate limit (`<= 1 req/sec`) + descriptive User-Agent. |
+| `nys_housing` | Long Island + New York Statewide | Direct HTTP/JSON queries against `HousingSearch.ny.gov` endpoints (Playwright fallback in worker image only if required) | Post-MVP expansion (M9). Verify live endpoint structure and access terms before building. Keep Playwright out of `apps/api`. |
+| `nyc_housing_connect` | Queens, Brooklyn (NYC Metro) | NYC Open Data (Socrata REST JSON API on `data.cityofnewyork.us`) + `inbound_email` alerts | Post-MVP expansion (M9). Note: Open Data datasets publish unit/AMI tier counts rather than per-unit dollar rents—pair with portal links or `inbound_email` alerts for full pricing. |
+| `housing_navigator_ma` | Massachusetts (Boston + 50-mile radius / statewide) | HTTPS JSON queries against Housing Navigator MA search endpoints | Post-MVP expansion (M9). Verify live endpoint structure and access terms before building. |
+| `manual` | Arbitrary listing URL or pasted text | Synchronous `POST /api/hunts/:huntId/listings/manual` | Auto-provisioned on every hunt; supports ad-hoc candidate entry by `editor+` collaborators and end-to-end integration tests. |
 
 ---
 
 ## 3. Inbound Email Decomposition & Webhook Hardening
 
 1. **Per-Hunt Forwarding Address:** Provisioned automatically at hunt creation as `hunt-<random-10-char-alphanumeric>@inbound.<domain>`.
-2. **Webhook Verification (`POST /api/webhooks/inbound-email`):**
-   - Must support **both**:
-     - **Cloudflare Email Workers:** Shared secret / HMAC header (`x-webhook-secret` / `x-webhook-signature`).
-     - **Resend Inbound:** Svix webhook signature verification (`svix-id`, `svix-timestamp`, `svix-signature`) + fetching email body by `email_id` if webhook payload omits raw body.
-3. **Abuse & Cost Guardrails:**
+2. **Primary Cloud Inbound Provider (Cloudflare Email Worker):**
+   - Resend's free tier counts **both** sent and received mail toward its **100 emails/day** limit, so two active hunts at the 50/day inbound cap could exhaust daily quota and block outbound digest and notification emails.
+   - Use **`infra/cloudflare-email-worker/`** (Cloudflare Email Routing -> Email Worker -> HMAC-signed `POST /api/webhooks/inbound-email`) as the primary cloud inbound path, keeping Resend strictly for outbound transactional mail.
+   - Webhook handler accepts **Cloudflare Email Workers** (`x-webhook-secret` / `x-webhook-signature`), with optional Resend Svix verification (`svix-id`, `svix-timestamp`, `svix-signature`) supported only for fallback/dev compatibility.
+3. **Gmail Forwarding Verification Support:**
+   - When setting up automatic forwarding in Gmail, Google sends a confirmation code email (e.g., from `forwarding-noreply@google.com`) to `hunt-<alias>@inbound.<domain>` before forwarding activates.
+   - Detect forwarding-confirmation messages in `POST /api/webhooks/inbound-email` (outside the LLM splitter), extract and relay the confirmation email/link to the hunt `owner` (and optionally surface it in the Ops/Forwarding setup banner) so forwarding setup never silently stalls.
+4. **Abuse & Cost Guardrails:**
    - Reject payloads `> 2 MB`.
-   - Enforce a per-hunt daily inbound cap (default `50` emails/hunt/day) to prevent spam-driven LLM token exhaustion.
+   - Enforce a per-hunt daily inbound cap (default `50` emails/hunt/day in `house_hunts.timezone`) to prevent spam-driven LLM token exhaustion.
    - Deduplicate webhook retries via `provider_message_id`.
-4. **Multi-Listing Digest Splitting:**
+   - Enqueue a `process_inbound_email` job in the Postgres `jobs` table and trigger `apps/worker` before returning `202 Accepted` (never rely on unawaited in-process work after response on Cloud Run).
+5. **Multi-Listing Digest Splitting:**
    - Aggregator alert emails (e.g., Zillow "5 New Rentals Match Your Search") often bundle multiple properties in one message.
    - `InboundEmailAdapter` wraps sanitized email text/link pairs inside `<listing_payload>` tags and uses `LLM_MODEL_FAST` (`gemini-3.5-flash-lite`) with `generateText({ output: Output.object({ schema: DecomposedEmailCandidatesSchema }) })` to split one email into `1..N` discrete `RawCandidate` items before the `seen_listings` gate.
 
@@ -74,7 +80,9 @@ export interface IngestionAdapter {
 
 When `POST /api/hunts/:huntId/listings/manual` receives `{ url }` instead of `{ rawText }`:
 1. Only `https:` URLs on port `443` are permitted.
-2. Pre-resolve DNS and reject all private, loopback, link-local, and cloud-metadata IPv4/IPv6 ranges (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` including `metadata.google.internal`, `::1`, `fc00::/7`, `fe80::/10`) on the initial request **and** across every HTTP redirect hop (max 3 redirects).
+2. **DNS-Rebinding-Safe Resolution & Connect-Time IP Pinning:** Resolve DNS, validate the resolved IP(s), and **pin the validated IP at TCP connect time** via a custom `undici` `Agent` `lookup` callback so a short-TTL DNS record cannot rebind to a private IP between check and connect. Reject all non-public IPv4/IPv6 ranges across the initial request **and** every redirect hop (max 3 redirects):
+   - IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10` (CGNAT), `127.0.0.0/8`, `169.254.0.0/16` (including `metadata.google.internal`), `172.16.0.0/12`, `192.168.0.0/16`.
+   - IPv6: `::/128`, `::1/128`, `fc00::/7`, `fe80::/10`, and IPv4-mapped IPv6 (`::ffff:0:0/96`) checked against the IPv4 rules above.
 3. Enforce a `10s` request timeout and `2 MB` response body cap; strip `<script>`, `<style>`, `<svg>`, and navigation boilerplate before passing text into `<listing_payload>`.
 
 ---
@@ -84,12 +92,12 @@ When `POST /api/hunts/:huntId/listings/manual` receives `{ url }` instead of `{ 
 Executed prior to Stage 1 Feature Extraction to cut recurring LLM token usage by 80–95%:
 
 1. **Hash Computation:**
-   - `canonical_address_hash`: Lowercased, USPS-abbreviated street + normalized 5-digit `postalCode` when available, falling back to normalized `municipality` + `state` when `postalCode` is absent (`sha256`), or `null` if street address is undisclosed.
+   - `canonical_address_hash`: Lowercased, USPS-abbreviated street + **normalized unit/apt number** (when present, so distinct apartments inside one building are never merged) + normalized 5-digit `postalCode` when available, falling back to normalized `municipality` + `state` when `postalCode` is absent (`sha256`), or `null` if street address is undisclosed.
    - `content_hash`: `sha256` of normalized `(listedRentHint ?? '', title, normalizedBodyText)` after stripping volatile timestamps, tracking query parameters (`utm_*`), and whitespace jitter.
 2. **Gate Decision Matrix:**
-   - **Exact `(hunt_id, source_id, external_id)` match with identical `content_hash`:** Update `last_seen_at = now()`, increment `stats.skippedSeen`, and **drop immediately** (0 LLM tokens).
+   - **Exact `(hunt_id, source_id, external_id)` match with identical `content_hash`:** Update `last_seen_at = now()`, increment `stats.skippedSeen`, and **drop immediately** (0 LLM tokens). *(Automatic re-evaluation of unchanged `seen_listings` after hunt criteria edits is deferred post-v1; criteria edits take effect on subsequent runs for new/changed listings.)*
    - **Exact `(hunt_id, source_id, external_id)` match with changed `content_hash`:** Re-run Stage 1 -> Hard Filter -> Stage 2 to detect material changes (e.g., rent reduction or waitlist re-opening). If persisted to `listings`, **upsert** on `(hunt_id, seen_listing_id)` while **preserving** existing `listings.application_status` and `listing_feedback`! Only reset `notified_at = NULL` if rent decreased by `>= $50` or availability transitioned from `'closed'` to open/waitlist/lottery.
-   - **Cross-Source Match (`canonical_address_hash` matches an existing `listings` row in the same `hunt_id` from a different `source_id`):** Append the new `url` into `listings.alternate_urls` (`jsonb`) without creating a duplicate triage card for the senior user.
+   - **Cross-Source / Multi-Alert Match (`canonical_address_hash` matches an existing `listings` row in the same `hunt_id` with a different `seen_listing_id`):** Append the new `url` into `listings.alternate_urls` (`jsonb`) without creating a duplicate triage card for the senior user. Checking distinct `seen_listing_id` (rather than only distinct `source_id`) deduplicates Zillow and Realtor.com alerts that share `inbound_email`.
 
 ---
 

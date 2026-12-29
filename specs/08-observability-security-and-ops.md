@@ -22,7 +22,8 @@ Loaded before any application, Fastify, Drizzle, or AI SDK module via `node --im
    - Fallback: standard `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` if set, or `ConsoleSpanExporter` when `OTEL_LOG_CONSOLE=true` locally (no-op otherwise so local dev logs stay clean).
 2. **Start OpenTelemetry SDK:**
    - Configure `BatchSpanProcessor` and W3C `TraceContext` + `Baggage` propagators.
-   - Exclude `GET /healthz` from HTTP server span export to avoid noisy Cloud Run probe spans.
+   - Exclude `GET /health` from HTTP server span export to avoid noisy Cloud Run probe spans.
+   - Redact `?token=` query parameters from Fastify request logs, OTel HTTP span attributes, and Sentry breadcrumbs/URLs so vote and unsubscribe tokens never leak into telemetry.
 3. **Initialize Sentry v11 Without Duplicate Tracing:**
    - Call `Sentry.init({ dsn, enableOpenTelemetrySetup: false, integrations: [Sentry.openTelemetryIntegration()] })` (leaving `tracesSampleRate` and `tracesSampler` unset so Sentry correlates exceptions with active OTel spans without creating duplicate Sentry transactions).
 4. **Fastify & AI SDK Instrumentation:**
@@ -46,11 +47,11 @@ Loaded before any application, Fastify, Drizzle, or AI SDK module via `node --im
 | :--- | :--- |
 | **Income Privacy Boundary** | `annualGrossIncomeUsd` is stripped via TypeScript projection/redaction helper before every LLM call, non-owner API response, log line, and OTel span attribute. |
 | **Prompt Injection Isolation** | Untrusted listing HTML/text, forwarded emails, and manual pastes are wrapped in `<listing_payload>` delimiters; pipeline LLMs run strictly as schema-validated JSON extractors/judges with **zero tools** registered. |
-| **Scanner-Safe Email Links** | `GET /api/email-actions/vote` performs zero state mutations; only `POST /api/email-actions/vote` writes votes after verifying HMAC-SHA256 integrity, 7-day `exp`, and live `editor+` membership. |
-| **Invite-Only Auth Gate** | Public sign-ups are disabled on `/login`. Account creation requires an existing `users` row, `BOOTSTRAP_ADMIN_EMAILS` membership, or a valid `house_hunt_invitations` row (`hs_invite_token` 15-min `HttpOnly` cookie or matching `invited_email`). Enforced before Magic Link dispatch (protects Resend quota) and in Better Auth `databaseHooks.user.create.before` (`403 INVITE_REQUIRED`), with atomic invite consumption in `user.create.after`. |
-| **Capability Invite Hashing** | Raw 7-day invitation tokens exist only in outbound email URLs; PostgreSQL stores only `sha256(token)`. |
-| **SSRF Defense** | Server-side URL fetchers enforce `https:`-only, DNS resolution checks blocking RFC1918/loopback/link-local (`169.254.169.254`), max 3 validated redirects, `10s` timeout, and `2 MB` body ceiling. |
-| **Webhook Verification** | Cryptographic signature verification (Svix HMAC for Resend Inbound; HMAC/shared secret for Cloudflare Email Workers) + `provider_message_id` replay deduplication + daily per-hunt volume cap. |
+| **Scanner-Safe Email Links** | `GET /api/email-actions/vote` and `GET /api/email-actions/unsubscribe` perform zero state mutations; writes occur only on explicit `POST`/button submit after verification. |
+| **Token Scrubbing** | `?token=` query params are scrubbed from Fastify logs, OTel spans, and Sentry events so vote/unsubscribe tokens never leak into telemetry. |
+| **Google OAuth Allowlist Gate** | Public sign-ups are disabled. Account creation via Google OAuth requires an existing `users` row, `BOOTSTRAP_ADMIN_EMAILS` membership, or a row in `house_hunt_allowed_emails` (enforced in `databaseHooks.user.create.before`, returning `403 INVITE_REQUIRED`, and promoted to `house_hunt_members` in `user.create.after`). |
+| **SSRF Defense (DNS-Rebinding Safe)** | Server-side URL fetchers enforce `https:`-only, connect-time IP pinning (`undici` `Agent` `lookup`) blocking `0.0.0.0/8`, RFC1918, `100.64.0.0/10`, loopback, link-local (`169.254.169.254`), and IPv4-mapped IPv6 (`::ffff:0:0/96`), max 3 validated redirects, `10s` timeout, and `2 MB` body ceiling. |
+| **LLM Spend Circuit-Breaker** | Enforce `LLM_MONTHLY_BUDGET_USD` (and optional daily cap) checked against `pipeline_runs.token_usage` before invoking batch LLM stages, pausing gracefully with an Ops alert if reached. |
 
 ---
 
@@ -59,7 +60,7 @@ Loaded before any application, Fastify, Drizzle, or AI SDK module via `node --im
 ### 3.1 Local Development (`docker-compose.yml`)
 - **`postgres`:** `postgres:18-alpine`
   - **CRITICAL POSTGRES 18 NOTE:** Persistent volume MUST mount to `/var/lib/postgresql` (NOT `/var/lib/postgresql/data`, which changed in PostgreSQL 18 Docker images).
-- **`mailpit`:** `axllent/mailpit` exposing SMTP (`1025`) and Web UI (`8025`) for local inspection of Magic Links, collaborator invitations, and React Email daily digests.
+- **`mailpit`:** `axllent/mailpit` exposing SMTP (`1025`) and Web UI (`8025`) for local inspection of collaborator notifications and React Email daily digests.
 
 ### 3.2 Multi-Stage `Dockerfile`
 Built around **`node:26-slim`** (Node.js 26 Active LTS) + **`pnpm` v12** (installed directly—Node 26 removed Corepack):
@@ -69,8 +70,8 @@ Built around **`node:26-slim`** (Node.js 26 Active LTS) + **`pnpm` v12** (instal
 4. `runtime-worker` (Cloud Run Job target): Runs `node --import ./apps/worker/dist/instrument.js ./apps/worker/dist/index.js`; optionally layers Chromium only if `nys_housing` requires headless browser fallback.
 
 ### 3.3 Google Cloud Run, Cloud Scheduler & Timezone Consistency
-- **Unified Timezone Invariant:** Containers run with `TZ=UTC` at the OS level and store all DB instants as `timestamptz`, while **all** business calendar and clock rules (lottery deadline cutoffs, daily digest due-checks, daily inbound email rate caps, and UI/email date formatting) evaluate via Node 26 `Temporal` / `Intl` in each hunt's configured IANA `house_hunts.timezone` (default `'America/New_York'`).
-- **Cloud Run Service (`housing-scout-api`):** Scales `0..2` instances (`512 MiB` RAM, 1 vCPU), serves SPA + `/api/*`.
-- **Cloud Run Job (`housing-scout-worker`):** Invoked by **Cloud Scheduler** (configured with IANA timezone `America/New_York`):
+- **Unified Timezone Invariant:** Containers run with `TZ=UTC` at the OS level and store all DB instants as `timestamptz`, while **all** business calendar and clock rules (lottery deadline cutoffs, daily digest due-checks, daily inbound email rate caps, and UI/email date formatting) evaluate via Node 26 `Temporal` (with `Intl.DateTimeFormat` fallback in `packages/shared` for older browsers) in each hunt's configured IANA `house_hunts.timezone` (default `'America/New_York'`).
+- **Cloud Run Service (`housing-scout-api`):** Scales `0..2` instances (`512 MiB` RAM, 1 vCPU), serves SPA + `/api/*`, readiness probe at `GET /health`.
+- **Cloud Run Job (`housing-scout-worker`):** Invoked by **Cloud Scheduler** (configured with IANA timezone `America/New_York`), using per-hunt `pg_try_advisory_lock(hashtext(hunt_id))` to prevent overlapping runs:
   - Early-morning ingestion + evaluation batch (`0 6 * * *` `America/New_York`).
-  - Digest dispatch sweep (`0 8 * * *` `America/New_York`, or hourly `0 * * * *` when hunts customize `digest_time_local`, idempotently guarded by `last_digest_sent_local_date`).
+  - Hourly digest sweep (`0 * * * *` `America/New_York`, bounded by each hunt's 2-hour window starting at `digest_time_local` and guarded by `last_digest_sent_local_date`).

@@ -13,7 +13,6 @@ export interface StructuredCriteria {
     state: 'NY' | 'MA';
     countyOrBorough?: string;   // e.g. 'Nassau', 'Suffolk', 'Queens', 'Brooklyn', 'Middlesex'
     municipalities?: string[];  // Optional specific towns/cities
-    radiusMilesFromCenter?: { label: string; lat: number; lng: number; miles: number }; // e.g. 50 mi of Boston
   }>;
   maxMonthlyRent: number;       // Gross monthly USD ceiling
   minBedrooms: number;          // 0 = Studio acceptable, 1 = 1BR+, etc.
@@ -34,11 +33,9 @@ export interface StructuredCriteria {
     centralAcPreferred: boolean;
     nearTransitPreferred: boolean;
   };
-  timezone: string;             // Validated IANA timezone, default 'America/New_York'
-  digestTimeLocal: string;      // 'HH:mm' 24h local time in `timezone`, default '08:00'
   eligibility: {
     householdSize: number;      // 1..8
-    ageTier: 'none' | '55_plus' | '62_plus' | '65_plus';
+    ageTier: 'unspecified' | 'under_55' | '55_to_61' | '62_to_64' | '65_plus';
     applicantAge?: number;      // Optional exact age (e.g. 70) for non-standard senior thresholds
     annualGrossIncomeUsd?: number; // STRICT PRIVACY: checked locally against `hud_income_limits`; never sent to LLMs!
     estimatedHouseholdAmiPercent?: number; // Fallback only when `annualGrossIncomeUsd` is omitted or outside seeded HUD areas
@@ -48,6 +45,9 @@ export interface StructuredCriteria {
   };
 }
 ```
+> **Single Source of Truth for Timezone & Schedule:** `timezone` (validated IANA, default `'America/New_York'`) and `digestTimeLocal` (`'HH:mm'`, default `'08:00'`) are stored **exclusively** on top-level `house_hunts` columns—never duplicated inside `structured_criteria` JSONB.
+
+> **Criteria Changes:** Updating `StructuredCriteria` takes effect on subsequent pipeline runs and newly seen/changed listings; re-evaluating previously rejected `seen_listings` automatically on criteria edits is deferred post-v1.
 
 ### Step 2 — Qualitative Free-Form Goals
 Open-ended natural language intake (supporting typing or browser voice input) capturing lifestyle and comfort nuances, e.g.:
@@ -95,7 +95,9 @@ export interface HouseHuntMemoryDoc {
 
 ---
 
-## 3. Stage 3 — Feedback Miner & Auto-Updating Memory
+## 3. Stage 3 — Feedback Miner & Auto-Updating Memory (v1.5)
+
+> In v1, user ratings and comments are persisted in `listing_feedback`, and the hunt `owner` edits `house_hunts.preferences_doc` directly via `PATCH /api/hunts/:huntId/preferences` (which deterministically re-renders `house_hunts.rendered_prompt`). The Stage 3 specification below describes the v1.5 design:
 
 ### 3.1 Trigger Conditions
 Invoked whenever an `owner` or `editor` submits feedback via:
@@ -144,15 +146,17 @@ The Stage 3 prompt MUST anchor `relevanceScore` with the following explicit band
    - `isFilterable === true`
    - `scope` is `'durable_preference'` or `'mixed'`
    - `memoryDiffOps.length > 0` and every referenced `ruleId` for `'update' | 'remove'` exists in the current active `HouseHuntMemoryDoc`.
-2. **Strict `hard_constraint` Lock (`Owner`-Only Invariant):** Stage 3 auto-mining MUST NEVER add, modify, or remove `hard_constraint` rules (regardless of whether the feedback author is an `editor` or `owner`).
-   - If the LLM proposes `op: 'add'` with `category: 'hard_constraint'`, deterministic post-processing downgrades `category` to `'strong_preference'`.
-   - If the LLM proposes `op: 'update'` or `op: 'remove'` targeting an existing `hard_constraint` `ruleId`, deterministic post-processing drops that diff op and records an advisory insight in `mined_signals.extractedInsights` so `hard_constraint` rules can only be changed intentionally by the `owner` via `PATCH /api/hunts/:huntId/memory` or Setup Criteria.
+2. **Strict `hard_constraint` Lock (`Owner`-Only Invariant):** Stage 3 auto-mining MUST NEVER add, modify, remove, or promote any rule to `hard_constraint` (regardless of whether the feedback author is an `editor` or `owner`).
+   - If the LLM proposes `op: 'add'` OR `op: 'update'` with `category: 'hard_constraint'`, deterministic post-processing clamps `category` to `'strong_preference'` and stores a suggested promotion prompt in `mined_signals.extractedInsights` (surfaced to the `owner` as an optional *"Promote to Must-Have?"* banner on `/hunts/:huntId/memory`).
+   - If the LLM proposes `op: 'update'` or `op: 'remove'` targeting an existing `hard_constraint` `ruleId`, deterministic post-processing drops that diff op and records an advisory insight in `mined_signals.extractedInsights`.
+   - Post-apply invariant assertion: verify that the set of `hard_constraint` rules (IDs and statements) before and after Stage 3 application is **byte-identical**.
 3. **Strict 40-Rule Ceiling:**
    - Active `rules.length` MUST NEVER exceed `40`.
    - When active rules reach `>= 36`, the Stage 3 prompt explicitly instructs the miner to **consolidate overlapping `soft_signal` or `dislike` rules** using `update` + `remove` ops before adding net-new rules.
    - If applying `memoryDiffOps` would still exceed `40` rules, deterministic post-processing evicts the oldest `soft_signal` rule (never evicting `hard_constraint` or `strong_preference`), recording the eviction in `diff_ops`.
-4. **Atomic Version Transaction:**
-   - Lock current active memory row (`SELECT ... FROM house_hunt_memory_versions WHERE hunt_id = $1 AND status = 'active' FOR UPDATE`).
+4. **Atomic Version Transaction (Parent-Row Lock):**
+   - Lock the **parent `house_hunts` row** (`SELECT id, active_memory_version_id FROM house_hunts WHERE id = $1 FOR UPDATE`)—never `WHERE status = 'active' FOR UPDATE`, because under PostgreSQL `READ COMMITTED` a second concurrent transaction waiting on the old active row would re-read zero rows once the first transaction marks it `'superseded'`.
+   - Fetch the current `active` memory version by `active_memory_version_id`, re-validate `memoryDiffOps` against that current version (dropping stale ops targeting removed `ruleId`s), and re-check the 40-rule cap.
    - Mark prior version `status = 'superseded'`.
    - Insert version `version_num = prior.version_num + 1` with `status = 'active'`, `source_feedback_id`, `diff_ops`, and re-rendered `rendered_prompt`.
    - Update `house_hunts.active_memory_version_id` to the new version's UUID.

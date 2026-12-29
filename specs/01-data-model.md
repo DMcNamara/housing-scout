@@ -2,6 +2,8 @@
 
 > **Related ADRs:** [ADR-0001](../docs/adr/0001-postgresql-18-native-uuidv7.md), [ADR-0002](../docs/adr/0002-text-check-constraints-over-pgenum.md), [ADR-0003](../docs/adr/0003-split-invitations-table-capability-tokens.md), [ADR-0005](../docs/adr/0005-seen-listings-content-hash-deduplication.md)
 
+> **v1 MVP Schema (13 Tables):** 4 Better Auth identity tables (`users`, `sessions`, `accounts`, `verifications`) + 9 domain tables (`house_hunts`, `house_hunt_members`, `house_hunt_allowed_emails`, `ingestion_sources`, `seen_listings`, `listings`, `listing_feedback`, `pipeline_runs`, `hud_income_limits`). `house_hunt_memory_versions`, `inbound_emails`, `jobs`, `digests`, and `digest_deliveries` are deferred to v1.1/v1.5.
+
 ## 1. Schema Conventions & Helpers
 
 1. **PostgreSQL Engine:** PostgreSQL 18 (`postgres:18-alpine` locally with volume mounted at `/var/lib/postgresql`; Neon Serverless PostgreSQL 18 in cloud environments).
@@ -21,6 +23,7 @@
    - `RESTRICT`: Root ownership boundaries with no shared parent cascade (`house_hunts.owner_id -> users.id`).
    - `NO ACTION`: Intra-hunt protective edges (`seen_listings.source_id`, `listings.seen_listing_id`, `listings.memory_version_used_id`). PostgreSQL evaluates `NO ACTION` at statement end, so direct deletion of a referenced sibling row is blocked while full `DELETE FROM house_hunts` diamond cascades still succeed (unlike `RESTRICT`, which checks per-row mid-cascade and aborts).
    - `SET NULL`: Nullable attribution, audit, and circular-pointer columns (`active_memory_version_id`, `source_feedback_id`, `invited_by_user_id`, `accepted_by_user_id`, `created_by_user_id`, `listing_feedback.user_id`).
+6. **Migration Naming Convention:** Always generate Drizzle migrations with `--name <descriptive_slug>` (e.g., `0000_initial_schema.sql`) rather than Drizzle Kit's random default slugs.
 
 ---
 
@@ -29,14 +32,12 @@
 ```typescript
 export const HUNT_ROLES = ['owner', 'editor', 'viewer'] as const;
 export const INVITE_ROLES = ['editor', 'viewer'] as const;
-export const MEMORY_VERSION_STATUSES = ['active', 'superseded', 'reverted'] as const;
 export const ADAPTER_TYPES = [
   'inbound_email',
   'lihp',
   'nys_housing',
   'nyc_housing_connect',
   'housing_navigator_ma',
-  'craigslist',
   'manual',
 ] as const;
 export const SEEN_DISPOSITIONS = [
@@ -48,17 +49,18 @@ export const SEEN_DISPOSITIONS = [
 export const JUDGE_TIERS = ['strong', 'possible', 'weak'] as const;
 export const APPLICATION_STATUSES = [
   'new',
+  'interested',
   'reviewing',
   'applied',
   'waitlisted',
   'passed',
-  'unavailable', // Added per review to support "Listing Gone / Bad Data" triage flag
+  'unavailable',
 ] as const;
 export const FEEDBACK_RATINGS = ['interested', 'maybe', 'not_a_fit'] as const;
 export const FEEDBACK_REPORT_FLAGS = ['listing_gone', 'bad_data', 'scam_suspected'] as const;
-export const FEEDBACK_SOURCES = ['web', 'email_link', 'email_reply'] as const;
-export const PIPELINE_TRIGGERS = ['scheduled', 'manual', 'inbound_email'] as const;
-export const AGE_TIERS = ['none', '55_plus', '62_plus', '65_plus'] as const;
+export const FEEDBACK_SOURCES = ['web', 'email_link'] as const;
+export const PIPELINE_TRIGGERS = ['scheduled', 'manual'] as const;
+export const AGE_TIERS = ['unspecified', 'under_55', '55_to_61', '62_to_64', '65_plus'] as const;
 export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as const;
 ```
 
@@ -67,7 +69,7 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 ## 3. Identity Subsystem Tables (Better Auth Managed)
 
 > [!IMPORTANT]
-> **Spec Review Correction (Better Auth Drizzle Schema):** Always pair **Drizzle ORM `0.45.x` stable** (avoiding `1.0.0-rc` churn for v1) with `@better-auth/drizzle-adapter`. Better Auth's Drizzle adapter defaults to singular table names unless configured with `usePlural: true`, and requires `created_at`/`updated_at` on `sessions` and `accounts`, plus OAuth-specific token expiry columns (`access_token_expires_at`, `refresh_token_expires_at`, `id_token`, `scope`) on `accounts`. Always configure `drizzleAdapter(db, { provider: 'pg', usePlural: true })` and verify via `pnpm dlx @better-auth/cli generate`.
+> **Spec Review Correction (Better Auth Drizzle Schema):** Always pair **Drizzle ORM `0.45.x` stable** (avoiding `1.0.0-rc` churn for v1) with `@better-auth/drizzle-adapter`. Better Auth's Drizzle adapter defaults to singular table names unless configured with `usePlural: true`, and requires `created_at`/`updated_at` on `sessions` and `accounts`, plus OAuth-specific token expiry columns (`access_token_expires_at`, `refresh_token_expires_at`, `id_token`, `scope`) on `accounts`. Always configure `drizzleAdapter(db, { provider: 'pg', usePlural: true })` and verify via `pnpm dlx auth generate` (the legacy `@better-auth/cli` package was deprecated in Better Auth 1.5).
 
 ### 3.1 `users`
 | Column | Type | Null | Constraints / Notes |
@@ -105,7 +107,7 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `access_token_expires_at` | `timestamptz` | `NULL` | Replaces generic `expires_at` per Better Auth spec |
 | `refresh_token_expires_at` | `timestamptz` | `NULL` | Refresh token expiry |
 | `scope` | `text` | `NULL` | Granted OAuth scopes |
-| `password` | `text` | `NULL` | Unused when Magic Link + Google OAuth only |
+| `password` | `text` | `NULL` | Unused for Google OAuth |
 | `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 | `updated_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 
@@ -113,9 +115,9 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | Column | Type | Null | Constraints / Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `text` | `NOT NULL` | `PRIMARY KEY` |
-| `identifier` | `text` | `NOT NULL` | Email / Magic Link target, indexed |
+| `identifier` | `text` | `NOT NULL` | OAuth state / verification target, indexed |
 | `value` | `text` | `NOT NULL` | Hashed/verification token |
-| `expires_at` | `timestamptz` | `NOT NULL` | Strict 15-minute TTL for Magic Links |
+| `expires_at` | `timestamptz` | `NOT NULL` | Verification token expiration |
 | `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 | `updated_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 
@@ -129,9 +131,9 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `id` | `uuid` | `NOT NULL` | `PRIMARY KEY DEFAULT uuidv7()` |
 | `owner_id` | `text` | `NOT NULL` | `REFERENCES users(id) ON DELETE RESTRICT` |
 | `name` | `text` | `NOT NULL` | e.g., `"Mom's Long Island Search"` |
-| `inbound_email_alias` | `text` | `NOT NULL` | `UNIQUE` (local part `hunt-<random>` for `@inbound.<domain>`) |
 | `structured_criteria` | `jsonb` | `NOT NULL` | Validated by `StructuredCriteriaSchema` (includes `annualGrossIncomeUsd` isolated from LLMs) |
-| `active_memory_version_id` | `uuid` | `NULL` | `REFERENCES house_hunt_memory_versions(id) ON DELETE SET NULL`; nullable during initial insert inside `POST /api/hunts` transaction and updated to Memory v1 ID before commit |
+| `preferences_doc` | `jsonb` | `NOT NULL` | Validated `HouseHuntMemoryDoc` (max 40 rules; manually edited by `owner` in v1) |
+| `rendered_prompt` | `text` | `NOT NULL` | Deterministic Markdown compiled from `preferences_doc` |
 | `timezone` | `text` | `NOT NULL` | `DEFAULT 'America/New_York'` (validated IANA timezone used across all deadline, rate-limit, and digest calculations) |
 | `digest_time_local` | `text` | `NOT NULL` | `DEFAULT '08:00'` (`CHECK (digest_time_local ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$')`, DST-safe local delivery time) |
 | `last_digest_sent_local_date` | `date` | `NULL` | Calendar date (in `timezone`) of last delivered daily digest; prevents duplicate sends across DST shifts or retries |
@@ -151,41 +153,20 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 
 - **Constraints:** `UNIQUE (hunt_id, user_id)`
 
-### 4.3 `house_hunt_invitations`
+### 4.3 `house_hunt_allowed_emails` (Owner-Managed Google OAuth Allowlist)
 | Column | Type | Null | Constraints / Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `NOT NULL` | `PRIMARY KEY DEFAULT uuidv7()` |
 | `hunt_id` | `uuid` | `NOT NULL` | `REFERENCES house_hunts(id) ON DELETE CASCADE` |
-| `invited_email` | `text` | `NOT NULL` | Informational recipient email |
+| `email` | `text` | `NOT NULL` | Lowercased Google account email authorized to join this hunt |
 | `role` | `text` | `NOT NULL` | `CHECK (role IN ('editor', 'viewer'))` |
-| `digest_subscribed` | `boolean` | `NOT NULL` | `DEFAULT true` (seeded onto membership upon accept) |
-| `token_hash` | `text` | `NOT NULL` | `UNIQUE` (SHA-256 hash of raw capability token; raw token never stored) |
-| `invited_by_user_id` | `text` | `NULL` | `REFERENCES users(id) ON DELETE SET NULL` (preserves invite audit history if inviter deletes their account) |
-| `expires_at` | `timestamptz` | `NOT NULL` | `created_at + interval '7 days'` |
-| `accepted_at` | `timestamptz` | `NULL` | Non-null once consumed |
-| `accepted_by_user_id` | `text` | `NULL` | `REFERENCES users(id) ON DELETE SET NULL` |
+| `digest_subscribed` | `boolean` | `NOT NULL` | `DEFAULT true` (seeded onto membership on first Google sign-in) |
+| `invited_by_user_id` | `text` | `NULL` | `REFERENCES users(id) ON DELETE SET NULL` |
 | `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 
-### 4.4 `house_hunt_memory_versions`
-| Column | Type | Null | Constraints / Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `uuid` | `NOT NULL` | `PRIMARY KEY DEFAULT uuidv7()` |
-| `hunt_id` | `uuid` | `NOT NULL` | `REFERENCES house_hunts(id) ON DELETE CASCADE` |
-| `version_num` | `integer` | `NOT NULL` | Monotonically increasing (`1, 2, ...`) per hunt |
-| `memory_doc` | `jsonb` | `NOT NULL` | Validated `HouseHuntMemoryDoc` (max 40 rules) |
-| `rendered_prompt` | `text` | `NOT NULL` | Deterministic Markdown compiled from `memory_doc` |
-| `change_summary` | `text` | `NOT NULL` | Human-readable summary of changes |
-| `diff_ops` | `jsonb` | `NULL` | Array of `MemoryDiffOp` (`null` for v1) |
-| `source_feedback_id` | `uuid` | `NULL` | `REFERENCES listing_feedback(id) ON DELETE SET NULL` |
-| `status` | `text` | `NOT NULL` | `CHECK (status IN ('active', 'superseded', 'reverted'))` |
-| `created_by_user_id` | `text` | `NULL` | `REFERENCES users(id) ON DELETE SET NULL` |
-| `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
+- **Constraints:** `UNIQUE (hunt_id, email)`
 
-- **Constraints & Indexes:**
-  - `UNIQUE (hunt_id, version_num)` (prevents concurrent feedback race conditions)
-  - Partial unique index: `CREATE UNIQUE INDEX house_hunt_memory_one_active_idx ON house_hunt_memory_versions (hunt_id) WHERE status = 'active'`
-
-### 4.5 `ingestion_sources`
+### 4.4 `ingestion_sources`
 | Column | Type | Null | Constraints / Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `NOT NULL` | `PRIMARY KEY DEFAULT uuidv7()` |
@@ -199,22 +180,7 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `last_error` | `text` | `NULL` | Sanitized error diagnostic |
 | `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 
-### 4.6 `inbound_emails`
-| Column | Type | Null | Constraints / Notes |
-| :--- | :--- | :--- | :--- |
-| `id` | `uuid` | `NOT NULL` | `PRIMARY KEY DEFAULT uuidv7()` |
-| `hunt_id` | `uuid` | `NOT NULL` | `REFERENCES house_hunts(id) ON DELETE CASCADE` |
-| `provider_message_id` | `text` | `NULL` | Idempotency key for webhook retries (`UNIQUE (hunt_id, provider_message_id)` when non-null) |
-| `from_address` | `text` | `NOT NULL` | Sender email |
-| `subject` | `text` | `NOT NULL` | Subject line |
-| `text_body` | `text` | `NULL` | Plain-text body (pruned 30 days after processing) |
-| `html_body` | `text` | `NULL` | Sanitized/raw HTML body (pruned 30 days after processing to protect Neon 500 MB ceiling) |
-| `processed_at` | `timestamptz` | `NULL` | Set once decomposed by `InboundEmailAdapter` |
-| `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
-
-- **Indexes:** Partial index on `(hunt_id, created_at) WHERE processed_at IS NULL`.
-
-### 4.7 `seen_listings`
+### 4.5 `seen_listings`
 | Column | Type | Null | Constraints / Notes |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `NOT NULL` | `PRIMARY KEY DEFAULT uuidv7()` |
@@ -254,7 +220,6 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `judge_pros` | `jsonb` | `NOT NULL` | `string[]` (`<= 5` items) |
 | `judge_cons` | `jsonb` | `NOT NULL` | `string[]` (`<= 5` items) |
 | `verify_with_landlord` | `jsonb` | `NOT NULL` | `string[]` (`<= 4` items) |
-| `memory_version_used_id` | `uuid` | `NOT NULL` | `REFERENCES house_hunt_memory_versions(id) ON DELETE NO ACTION` (blocks deleting referenced versions; avoids `RESTRICT` diamond-cascade abort on `DELETE FROM house_hunts`) |
 | `application_status` | `text` | `NOT NULL` | `DEFAULT 'new'`, `CHECK` against `APPLICATION_STATUSES` |
 | `application_deadline` | `timestamptz` | `NULL` | Extracted lottery / waitlist deadline |
 | `notified_at` | `timestamptz` | `NULL` | Set when included in an outbound daily digest |
@@ -272,11 +237,10 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `hunt_id` | `uuid` | `NOT NULL` | `REFERENCES house_hunts(id) ON DELETE CASCADE` |
 | `listing_id` | `uuid` | `NOT NULL` | `REFERENCES listings(id) ON DELETE CASCADE` |
 | `user_id` | `text` | `NULL` | `REFERENCES users(id) ON DELETE SET NULL` (preserves collaborative notes & Stage 3 audit trail if a collaborator deletes their account) |
-| `rating` | `text` | `NOT NULL` | `CHECK (rating IN ('interested', 'maybe', 'not_a_fit'))` |
+| `rating` | `text` | `NULL` | `CHECK (rating IN ('interested', 'maybe', 'not_a_fit'))`; nullable when submitting a pure `report_flag` (`CHECK (rating IS NOT NULL OR report_flag IS NOT NULL)`) |
 | `report_flag` | `text` | `NULL` | `CHECK` against `FEEDBACK_REPORT_FLAGS` (`'listing_gone'`, `'bad_data'`, `'scam_suspected'`) |
-| `comment_text` | `text` | `NULL` | Typed or voice-transcribed qualitative feedback |
-| `source` | `text` | `NOT NULL` | `CHECK (source IN ('web', 'email_link', 'email_reply'))` |
-| `mined_signals` | `jsonb` | `NULL` | Stored `MinedFeedbackResult` output from Stage 3 |
+| `comment_text` | `text` | `NULL` | Typed qualitative feedback (supports OS keyboard dictation) |
+| `source` | `text` | `NOT NULL` | `CHECK (source IN ('web', 'email_link'))` |
 | `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 
 ### 4.10 `pipeline_runs`
@@ -284,7 +248,7 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `NOT NULL` | `PRIMARY KEY DEFAULT uuidv7()` |
 | `hunt_id` | `uuid` | `NOT NULL` | `REFERENCES house_hunts(id) ON DELETE CASCADE` |
-| `trigger` | `text` | `NOT NULL` | `CHECK (trigger IN ('scheduled', 'manual', 'inbound_email'))` |
+| `trigger` | `text` | `NOT NULL` | `CHECK (trigger IN ('scheduled', 'manual'))` |
 | `started_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 | `completed_at` | `timestamptz` | `NULL` | Null while running |
 | `stats` | `jsonb` | `NOT NULL` | `{ fetched, skippedSeen, extracted, rejectedHardFilter, judged, persistedStrong, persistedPossible }` |
@@ -305,16 +269,14 @@ Stores statutory annual household income limits (in USD) so deterministic AMI el
 | `program` | `text` | `NOT NULL` | `CHECK (program IN ('section_8', 'mtsp_lihtc'))` |
 | `household_size` | `integer` | `NOT NULL` | `CHECK (household_size >= 1 AND household_size <= 8)` |
 | `median_family_income_usd` | `integer` | `NOT NULL` | Nominal area MFI (reference only; never multiplied linearly!) |
-| `limits_by_ami_percent` | `jsonb` | `NOT NULL` | Statutory dollar caps keyed by AMI band, e.g., `{ "30": 34550, "50": 57550, "60": 69060, "80": 92050 }` |
+| `limits_by_ami_percent` | `jsonb` | `NOT NULL` | Statutory dollar caps keyed by AMI band, e.g., `{ "30": 34550, "40": 46050, "50": 57550, "60": 69050, "70": 80550, "80": 89700, "100": 115100, "120": 138100, "130": 149650 }` (MTSP/LIHTC seeds `30/40/50/60/70/80/100/120/130`; Section 8 seeds `30/50/80`) |
 | `updated_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 
 - **Constraints:** `UNIQUE (hud_area_entity_id, fiscal_year, program, household_size)`
 - **v1 Static Seed:** Pre-populated via deterministic seed data in `packages/db/src/seed/hud-fy2026.ts` covering Nassau-Suffolk, NYC Metro (Queens/Brooklyn/NYC), and Greater Boston / Eastern MA HUD Metro FMR Areas.
 
----
-
 ## 5. Storage Retention Policy (Neon 500 MB Guardrail)
 
 To keep 1–3 active hunts safely under Neon's 500 MB Free Tier limit over multi-year usage:
-1. Nightly worker prunes `inbound_emails.html_body` and `inbound_emails.text_body` (setting them to `NULL` while preserving metadata and `processed_at`) for rows where `processed_at < now() - interval '30 days'`.
-2. `listings.raw_text` is normalized plain text (HTML tags, scripts, and inline styles stripped prior to persistence, capped at `32 KB` per listing).
+1. `listings.raw_text` is normalized plain text (HTML tags, scripts, and inline styles stripped prior to persistence, capped at `32 KB` per listing).
+2. *(v1.1 when `inbound_email` is added)* Nightly worker prunes `inbound_emails.html_body` and `inbound_emails.text_body` 30 days after processing.
