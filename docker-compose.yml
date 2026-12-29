@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: housing-scout-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-housing}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-housing}
+      POSTGRES_DB: ${POSTGRES_DB:-housing_scout}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # CRITICAL (PostgreSQL 18): mount to /var/lib/postgresql, NOT /var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-housing} -d ${POSTGRES_DB:-housing_scout}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: housing-scout-mailpit
+    ports:
+      - "${SMTP_PORT:-1025}:1025"
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+    restart: unless-stopped
+
+volumes:
+  pgdata:

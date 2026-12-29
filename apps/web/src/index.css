@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+@theme {
+  /* Senior-accessible WCAG 2.2 AAA typography & ergonomics */
+  --text-base: 1.125rem;
+  --text-base--line-height: 1.6;
+  --color-ink: #111827;
+  --color-surface: #fafaf9;
+  --color-card: #ffffff;
+  --color-accent: #1e3a8a;
+  --color-accent-hover: #1e40af;
+}
+
+@layer base {
+  html {
+    font-size: 18px;
+    line-height: 1.6;
+    color: var(--color-ink);
+    background-color: var(--color-surface);
+  }
+}
+
+.tap-target {
+  min-height: 48px;
+  min-width: 48px;
+}
