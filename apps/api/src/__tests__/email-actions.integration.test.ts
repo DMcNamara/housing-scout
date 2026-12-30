@@ -462,6 +462,96 @@ describe('M7 zero-login scanner-safe email action routes (integration)', () => {
     expect(members.find((m) => m.userId === viewerId)?.digestSubscribed).toBe(false);
   });
 
+  it('accepts RFC 8058 One-Click POST as multipart/form-data', async () => {
+    const { hunt, editorId } = await seedFixture();
+    const token = signEmailUnsubscribeToken(
+      { huntId: hunt.id, userId: editorId },
+      SECRET,
+      fixedNow,
+    );
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/email-actions/unsubscribe?token=${encodeURIComponent(token)}`,
+      headers: { 'content-type': 'multipart/form-data; boundary=b' },
+      payload:
+        '--b\r\nContent-Disposition: form-data; name="List-Unsubscribe"\r\n\r\nOne-Click\r\n--b--\r\n',
+    });
+    expect(res.statusCode).toBe(200);
+
+    const [member] = await db
+      .select()
+      .from(houseHuntMembers)
+      .where(and(eq(houseHuntMembers.huntId, hunt.id), eq(houseHuntMembers.userId, editorId)));
+    expect(member?.digestSubscribed).toBe(false);
+  });
+
+  it('keeps unavailable listings unavailable on late votes and says so on both pages', async () => {
+    const { hunt, listing, editorId } = await seedFixture();
+    await db
+      .update(listings)
+      .set({ applicationStatus: 'unavailable' })
+      .where(eq(listings.id, listing.id));
+    const token = signEmailVoteToken(
+      { huntId: hunt.id, listingId: listing.id, userId: editorId, rating: 'interested' },
+      SECRET,
+      fixedNow,
+    );
+
+    const getRes = await app.inject({
+      method: 'GET',
+      url: `/api/email-actions/vote?token=${encodeURIComponent(token)}`,
+    });
+    expect(getRes.body).toContain('Current status: No longer available');
+
+    const postRes = await app.inject({
+      method: 'POST',
+      url: '/api/email-actions/vote',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      payload: new URLSearchParams({ token }).toString(),
+    });
+    expect(postRes.statusCode).toBe(200);
+    expect(postRes.body).toContain('still marked as no longer available');
+
+    const [after] = await db.select().from(listings).where(eq(listings.id, listing.id));
+    expect(after?.applicationStatus).toBe('unavailable');
+    const feedback = await db
+      .select()
+      .from(listingFeedback)
+      .where(eq(listingFeedback.listingId, listing.id));
+    expect(feedback).toHaveLength(1);
+  });
+
+  it('waits for a concurrent status change instead of overwriting it', async () => {
+    const { hunt, listing, editorId } = await seedFixture();
+    const token = signEmailVoteToken(
+      { huntId: hunt.id, listingId: listing.id, userId: editorId, rating: 'interested' },
+      SECRET,
+      fixedNow,
+    );
+
+    let votePromise: Promise<{ statusCode: number }> | undefined;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(listings)
+        .set({ applicationStatus: 'applied' })
+        .where(eq(listings.id, listing.id));
+      votePromise = app
+        .inject({
+          method: 'POST',
+          url: '/api/email-actions/vote',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          payload: new URLSearchParams({ token }).toString(),
+        })
+        .then((res) => ({ statusCode: res.statusCode }));
+      // Give the vote time to reach the locked row before this transaction commits.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    expect((await votePromise)?.statusCode).toBe(200);
+
+    const [after] = await db.select().from(listings).where(eq(listings.id, listing.id));
+    expect(after?.applicationStatus).toBe('applied');
+  });
+
   it('HTML-escapes hunt names, listing titles, and comments to prevent XSS', async () => {
     const { hunt, listing, editorId } = await seedFixture({
       huntName: '<script>alert("hunt")</script>',

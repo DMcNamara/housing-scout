@@ -172,5 +172,11 @@ describe('7-day HMAC email action tokens (ADR-0004)', () => {
     process.env.BETTER_AUTH_SECRET = 'better-auth-secret-32-bytes-minimum-value';
     delete process.env.EMAIL_ACTION_SECRET;
     expect(resolveEmailActionSecret()).toBe('better-auth-secret-32-bytes-minimum-value');
+
+    // A blank `EMAIL_ACTION_SECRET=` line (as in .env.example) must not disable the fallback.
+    process.env.EMAIL_ACTION_SECRET = '';
+    expect(resolveEmailActionSecret()).toBe('better-auth-secret-32-bytes-minimum-value');
+    process.env.NODE_ENV = 'development';
+    expect(resolveEmailActionSecret()).toBe('better-auth-secret-32-bytes-minimum-value');
   });
 });

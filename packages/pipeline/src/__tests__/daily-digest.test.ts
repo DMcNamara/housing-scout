@@ -1,6 +1,6 @@
 import type { ExtractedFeatures, JudgeTier } from '@housing-scout/shared';
 import { describe, expect, it } from 'vitest';
-import { selectDigestListings } from '../digest/send-digest.js';
+import { hasPassedDeadline, selectDigestListings } from '../digest/send-digest.js';
 import { type DigestListingItem, renderDailyDigestEmail } from '../email/daily-digest-email.js';
 
 function makeCandidate(id: string, judgeTier: JudgeTier, judgeScore: number) {
@@ -132,6 +132,43 @@ describe('selectDigestListings (specs/07 §3.1)', () => {
     expect(result.strongCount).toBe(0);
     expect(result.possibleCount).toBe(0);
     expect(result.remainingCount).toBe(0);
+  });
+});
+
+describe('hasPassedDeadline', () => {
+  const tz = 'America/New_York';
+  const deadline = new Date('2027-01-16T04:59:59.000Z'); // Jan 15, 11:59:59 PM EST
+
+  it('uses the hunt timezone, not UTC, to decide when a deadline has passed', () => {
+    const listing = { applicationDeadline: deadline, extractedFeatures: makeExtractedFeatures() };
+    expect(hasPassedDeadline(listing, tz, new Date('2027-01-16T03:00:00.000Z'))).toBe(false);
+    expect(hasPassedDeadline(listing, tz, new Date('2027-01-16T13:00:00.000Z'))).toBe(true);
+  });
+
+  it('ignores missing and unconfirmed deadlines', () => {
+    const base = makeExtractedFeatures();
+    const now = new Date('2027-06-01T13:00:00.000Z');
+    const withDeadline = (applicationDeadline: typeof base.availability.applicationDeadline) => ({
+      applicationDeadline: null,
+      extractedFeatures: makeExtractedFeatures({
+        availability: { ...base.availability, applicationDeadline },
+      }),
+    });
+    expect(hasPassedDeadline(withDeadline(unknownField), tz, now)).toBe(false);
+    expect(
+      hasPassedDeadline(
+        withDeadline({ value: '2027-01-15', confidence: 'low', quote: null }),
+        tz,
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      hasPassedDeadline(
+        withDeadline({ value: '2027-01-15', confidence: 'high', quote: 'Jan 15' }),
+        tz,
+        now,
+      ),
+    ).toBe(true);
   });
 });
 

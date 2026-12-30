@@ -15,6 +15,7 @@ describe('Telemetry token scrubbing', () => {
     ).toBe('https://housingscout.app/api/email-actions/unsubscribe?foo=1&token=[REDACTED]#top');
 
     expect(redactTokenFromUrl('/health')).toBe('/health');
+    expect(redactTokenFromUrl('token=secret123&foo=1')).toBe('token=[REDACTED]&foo=1');
   });
 
   it('scrubs URL attributes inside TokenScrubbingSpanProcessor before exporting', () => {
@@ -29,7 +30,8 @@ describe('Telemetry token scrubbing', () => {
     const fakeSpan = {
       attributes: {
         'url.full': 'https://housingscout.app/api/email-actions/vote?token=topsecret',
-        'url.query': '?token=topsecret&source=email',
+        'url.path': '/api/email-actions/vote?token=topsecret',
+        'url.query': 'token=topsecret&source=email',
         'http.target': '/api/email-actions/vote?token=topsecret',
         'http.url': 'https://housingscout.app/api/email-actions/vote?token=topsecret',
         'http.method': 'GET',
@@ -42,7 +44,8 @@ describe('Telemetry token scrubbing', () => {
     expect(fakeSpan.attributes['url.full']).toBe(
       'https://housingscout.app/api/email-actions/vote?token=[REDACTED]',
     );
-    expect(fakeSpan.attributes['url.query']).toBe('?token=[REDACTED]&source=email');
+    expect(fakeSpan.attributes['url.path']).toBe('/api/email-actions/vote?token=[REDACTED]');
+    expect(fakeSpan.attributes['url.query']).toBe('token=[REDACTED]&source=email');
     expect(fakeSpan.attributes['http.target']).toBe('/api/email-actions/vote?token=[REDACTED]');
     expect(fakeSpan.attributes['http.url']).toBe(
       'https://housingscout.app/api/email-actions/vote?token=[REDACTED]',

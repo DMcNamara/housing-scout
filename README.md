@@ -67,6 +67,8 @@ packages/
 | Variable(s) | Required Locally | Required in Prod | Purpose |
 | :--- | :---: | :---: | :--- |
 | `BETTER_AUTH_SECRET` | Yes | Yes | Signs session cookies and auth tokens |
+| `WEB_APP_URL` | No | Yes (API & worker) | Public `https://` base URL for links in digest emails (falls back to `BETTER_AUTH_URL`) |
+| `EMAIL_ACTION_SECRET` | No | No | Signs 7-day email vote/unsubscribe links (falls back to `BETTER_AUTH_SECRET`; set the same value on API and worker) |
 | `BOOTSTRAP_ADMIN_EMAILS` | Yes (for sign-in) | Yes (initial owner) | Comma-separated allowlist for first owner sign-in |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Yes (for sign-in) | Yes | Google OAuth 2.0 authentication |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | M3+ only | Yes | Gemini API access for preference synthesis & evaluation |

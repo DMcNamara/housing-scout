@@ -40,7 +40,7 @@ import {
 } from '@housing-scout/shared';
 import * as Sentry from '@sentry/node';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { parseWorkerArgs, runDigestWorker, runWorker } from '../runner.js';
+import { parseWorkerArgs, resolveAppBaseUrl, runDigestWorker, runWorker } from '../runner.js';
 
 vi.mock('@sentry/node', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@sentry/node')>();
@@ -271,6 +271,23 @@ describe('parseWorkerArgs', () => {
     ).toEqual({ mode: 'ingest', huntId: '01950000-0000-7000-8000-000000000001' });
     expect(() => parseWorkerArgs(['--hunt-id', 'not-a-uuid'])).toThrow(/Invalid --hunt-id/);
     expect(() => parseWorkerArgs(['--mode', 'bogus'])).toThrow(/Unsupported --mode/);
+  });
+});
+
+describe('resolveAppBaseUrl', () => {
+  it('requires an https URL in production and falls back to localhost elsewhere', () => {
+    expect(resolveAppBaseUrl({ NODE_ENV: 'development' })).toBe('http://localhost:3000');
+    expect(() => resolveAppBaseUrl({ NODE_ENV: 'production' })).toThrow(/https:\/\//);
+    expect(() =>
+      resolveAppBaseUrl({ NODE_ENV: 'production', WEB_APP_URL: 'http://localhost:3000' }),
+    ).toThrow(/https:\/\//);
+    expect(
+      resolveAppBaseUrl({
+        NODE_ENV: 'production',
+        WEB_APP_URL: '',
+        BETTER_AUTH_URL: 'https://housing.example.com',
+      }),
+    ).toBe('https://housing.example.com');
   });
 });
 
@@ -1052,6 +1069,7 @@ describe('worker daily digest sweep, DST transitions & advisory lock (integratio
       score: number;
       applicationStatus?: 'new' | 'reviewing' | 'applied' | 'passed';
       notifiedAt?: Date | null;
+      applicationDeadline?: Date | null;
     }) {
       const extId = `lihp:${crypto.randomUUID()}`;
       const [seen] = await db
@@ -1087,6 +1105,7 @@ describe('worker daily digest sweep, DST transitions & advisory lock (integratio
           verifyWithLandlord: ['Ask about heat'],
           applicationStatus: params.applicationStatus ?? 'new',
           notifiedAt: params.notifiedAt ?? null,
+          applicationDeadline: params.applicationDeadline ?? null,
         })
         .returning();
       if (!listing) throw new Error('Failed to seed listing.');
@@ -1282,7 +1301,7 @@ describe('worker daily digest sweep, DST transitions & advisory lock (integratio
       huntId: hunt.id,
       emailSender: {
         async send() {
-          throw new Error('SMTP down');
+          throw new Error('550 5.1.1 <member@example.com> user unknown');
         },
       },
       appBaseUrl,
@@ -1291,6 +1310,10 @@ describe('worker daily digest sweep, DST transitions & advisory lock (integratio
     });
     expect(allFail.failed).toBe(1);
     expect(allFail.sent).toBe(0);
+    expect(JSON.stringify(allFail)).toContain('550 5.1.1 <[email]> user unknown');
+    expect(JSON.stringify(allFail)).not.toContain('member@example.com');
+    const captured = vi.mocked(Sentry.captureException).mock.lastCall?.[0] as Error;
+    expect(`${captured.message} ${captured.stack}`).not.toContain('member@example.com');
 
     const [listingAfterAllFail] = await db
       .select()
@@ -1331,6 +1354,50 @@ describe('worker daily digest sweep, DST transitions & advisory lock (integratio
       .from(listings)
       .where(eq(listings.id, listing.id));
     expect(listingAfterPartial?.notifiedAt).not.toBeNull();
+  });
+
+  it('omits listings past their deadline and reuses idempotency keys when a sweep is retried', async () => {
+    const { hunt, addListing } = await seedDigestHunt({ name: 'M7 Deadline & Retry Hunt' });
+    await addListing({ title: 'Still Open Home', tier: 'strong', score: 80 });
+    const closed = await addListing({
+      title: 'Closed Yesterday Home',
+      tier: 'strong',
+      score: 95,
+      applicationDeadline: new Date('2027-01-15T04:59:59.000Z'),
+    });
+
+    const sent: EmailMessage[] = [];
+    const sweep = (iso: string) =>
+      runDigestWorker(db, {
+        huntId: hunt.id,
+        emailSender: {
+          async send(msg) {
+            sent.push(msg);
+            return {};
+          },
+        },
+        appBaseUrl,
+        emailActionSecret: digestSecret,
+        now: () => new Date(iso),
+      });
+
+    // The first sweep sends, then its state update fails.
+    const txSpy = vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('DB timeout'));
+    expect((await sweep('2027-01-15T13:05:00.000Z')).failed).toBe(1);
+    txSpy.mockRestore();
+    const firstKeys = sent.map((m) => m.idempotencyKey);
+    expect(new Set(firstKeys).size).toBe(3);
+    expect(sent[0]?.html).toContain('Still Open Home');
+    expect(sent[0]?.html).not.toContain('Closed Yesterday Home');
+    expect(sent[0]?.html).not.toContain('waiting in your feed');
+
+    // The retry an hour later uses the same per-recipient keys, so the provider drops repeats.
+    sent.length = 0;
+    expect((await sweep('2027-01-15T14:05:00.000Z')).sent).toBe(1);
+    expect(sent.map((m) => m.idempotencyKey).sort()).toEqual([...firstKeys].sort());
+
+    const [closedAfter] = await db.select().from(listings).where(eq(listings.id, closed.id));
+    expect(closedAfter?.notifiedAt).toBeNull();
   });
 
   it('skips concurrent digest sweep when hunt advisory lock is already held', async () => {

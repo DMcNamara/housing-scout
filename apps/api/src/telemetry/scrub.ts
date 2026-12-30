@@ -1,7 +1,14 @@
 import type { Context } from '@opentelemetry/api';
 import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace-base';
 
-const REDACTED_URL_ATTRIBUTES = ['url.full', 'url.query', 'http.target', 'http.url'] as const;
+// `@fastify/otel` records the full request URL (query included) as `url.path`.
+const REDACTED_URL_ATTRIBUTES = [
+  'url.full',
+  'url.path',
+  'url.query',
+  'http.target',
+  'http.url',
+] as const;
 
 /**
  * Redacts `?token=` query parameter values from URLs or query strings so vote,
@@ -11,7 +18,7 @@ export function redactTokenFromUrl(rawUrl: string): string {
   if (!rawUrl.includes('token=')) {
     return rawUrl;
   }
-  return rawUrl.replace(/([?&]token=)[^&#\s]*/gi, '$1[REDACTED]');
+  return rawUrl.replace(/((?:^|[?&])token=)[^&#\s]*/gi, '$1[REDACTED]');
 }
 
 /**

@@ -74,4 +74,4 @@ Built around **`node:26-slim`** (Node.js 26 Active LTS) + **`pnpm` v12** (instal
 - **Cloud Run Service (`housing-scout-api`):** Scales `0..2` instances (`512 MiB` RAM, 1 vCPU), serves SPA + `/api/*`, readiness probe at `GET /health`.
 - **Cloud Run Job (`housing-scout-worker`):** Invoked by **Cloud Scheduler** (configured with IANA timezone `America/New_York`), using per-hunt `pg_try_advisory_lock(hashtext(hunt_id))` to prevent overlapping runs:
   - Early-morning ingestion + evaluation batch (`0 6 * * *` `America/New_York`).
-  - Hourly digest sweep (`0 * * * *` `America/New_York`, bounded by each hunt's 2-hour window starting at `digest_time_local` and guarded by `last_digest_sent_local_date`).
+  - Hourly digest sweep (`0 * * * *` `America/New_York`, bounded by each hunt's 2-hour window starting at `digest_time_local` and guarded by `last_digest_sent_local_date`). Digest runs in production require an `https://` `WEB_APP_URL` (or `BETTER_AUTH_URL`) for email links.
