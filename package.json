@@ -15,6 +15,7 @@
     "test": "pnpm build && vitest run",
     "test:unit": "pnpm build && vitest run --exclude '**/*.integration.test.ts'",
     "test:integration": "pnpm build && vitest run integration",
+    "test:evals": "pnpm build && vitest run --config vitest.evals.config.ts",
     "db:generate": "pnpm --filter @housing-scout/db db:generate",
     "db:migrate": "pnpm --filter @housing-scout/db db:migrate",
     "db:seed": "pnpm --filter @housing-scout/db db:seed"
