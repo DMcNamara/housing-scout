@@ -280,6 +280,16 @@ export function HuntOverviewPage({ huntId, currentUserId }: HuntOverviewPageProp
           >
             Preferences & Collaborators
           </Link>
+
+          {hunt.role === 'owner' ? (
+            <Link
+              to="/hunts/$huntId/ops"
+              params={{ huntId }}
+              className="tap-target inline-flex items-center rounded-xl border-2 border-stone-700 bg-white px-5 py-3 text-lg font-semibold text-stone-950 hover:bg-stone-100 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-blue-800"
+            >
+              Sources & Runs
+            </Link>
+          ) : null}
         </div>
       </div>
 

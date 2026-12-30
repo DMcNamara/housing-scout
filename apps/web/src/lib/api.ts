@@ -5,6 +5,8 @@ import type {
   CreateHuntRequest,
   CreateListingFeedbackRequest,
   CreateListingFeedbackResponse,
+  CreateSourceRequest,
+  CreateSourceResponse,
   DeleteMemberResponse,
   HealthResponse,
   HuntDetailResponse,
@@ -12,10 +14,14 @@ import type {
   ListHuntsResponse,
   ListingTriageTab,
   ListListingsResponse,
+  ListRunsResponse,
+  ListSourcesResponse,
   ManualListingRequest,
   ManualListingResponse,
   PreviewPreferencesRequest,
   PreviewPreferencesResponse,
+  TriggerRunRequest,
+  TriggerRunResponse,
   UpdateHuntCriteriaRequest,
   UpdateHuntCriteriaResponse,
   UpdateHuntPreferencesRequest,
@@ -24,6 +30,8 @@ import type {
   UpdateListingStatusResponse,
   UpdateMemberRequest,
   UpdateMemberResponse,
+  UpdateSourceRequest,
+  UpdateSourceResponse,
 } from '@housing-scout/shared';
 
 export interface AuthUser {
@@ -236,5 +244,49 @@ export function submitListingFeedback(
       method: 'POST',
       body: JSON.stringify(body),
     },
+  );
+}
+
+export function listHuntSources(huntId: string): Promise<ListSourcesResponse> {
+  return requestJson<ListSourcesResponse>(`/api/hunts/${encodeURIComponent(huntId)}/sources`);
+}
+
+export function createHuntSource(
+  huntId: string,
+  body: CreateSourceRequest,
+): Promise<CreateSourceResponse> {
+  return requestJson<CreateSourceResponse>(`/api/hunts/${encodeURIComponent(huntId)}/sources`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateHuntSource(
+  huntId: string,
+  sourceId: string,
+  body: UpdateSourceRequest,
+): Promise<UpdateSourceResponse> {
+  return requestJson<UpdateSourceResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/sources/${encodeURIComponent(sourceId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function triggerHuntRun(
+  huntId: string,
+  body?: TriggerRunRequest,
+): Promise<TriggerRunResponse> {
+  return requestJson<TriggerRunResponse>(`/api/hunts/${encodeURIComponent(huntId)}/runs`, {
+    method: 'POST',
+    body: JSON.stringify(body ?? {}),
+  });
+}
+
+export function listHuntRuns(huntId: string, limit = 25): Promise<ListRunsResponse> {
+  return requestJson<ListRunsResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/runs?limit=${encodeURIComponent(String(limit))}`,
   );
 }

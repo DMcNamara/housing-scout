@@ -1,4 +1,8 @@
 export const PIPELINE_PACKAGE_VERSION = '0.1.0';
+export * from './adapters/lihp-adapter.js';
+export * from './adapters/types.js';
+export * from './ingestion/hashing.js';
+export * from './ingestion/run-hunt.js';
 export * from './llm/client.js';
 export * from './llm/config.js';
 export * from './llm/listing-payload.js';

@@ -100,9 +100,9 @@ flowchart TD
 
 ## M6 — LIHP Adapter, `seen_listings` Gate & Scheduled Worker
 
-- [ ] Implement `IngestionAdapter` runner, `seen_listings` SHA-256 `content_hash` / `canonical_address_hash` (including normalized unit number) gate, and status-preserving `listings` upserts.
-- [ ] Implement our v1 primary source adapter: `LihpAdapter` (`lihp.org/rentals/` for Nassau & Suffolk).
-- [ ] Implement `apps/worker` Cloud Run Job entrypoint (per-hunt `pg_try_advisory_lock`, OTel/Sentry exit flush) + `/sources`, `/runs`, and minimal Owner Ops page (`/hunts/:huntId/ops`).
+- [x] Implement `IngestionAdapter` runner, `seen_listings` SHA-256 `content_hash` / `canonical_address_hash` (including normalized unit number) gate, and status-preserving `listings` upserts.
+- [x] Implement our v1 primary source adapter: `LihpAdapter` (`lihp.org/rentals/` for Nassau & Suffolk).
+- [x] Implement `apps/worker` Cloud Run Job entrypoint (per-hunt `pg_try_advisory_lock`, OTel/Sentry exit flush) + `/sources`, `/runs`, and minimal Owner Ops page (`/hunts/:huntId/ops`).
 
 **M6 Verification Gate:**
 - Re-running `apps/worker` on unchanged `LihpAdapter` fixtures invokes `0` LLM calls; mutating a fixture's rent triggers re-evaluation while preserving `application_status = 'applied'`.

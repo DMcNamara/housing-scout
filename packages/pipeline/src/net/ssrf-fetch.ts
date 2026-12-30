@@ -79,6 +79,21 @@ export interface SafeFetchOptions {
   fetchImpl?: FetchLike;
 }
 
+export interface SafeTextFetchOptions extends SafeFetchOptions {
+  allowedContentTypes?: readonly string[];
+  acceptHeader?: string;
+  signal?: AbortSignal;
+}
+
+export interface SafeFetchedText {
+  finalUrl: string;
+  status: number;
+  headers: Record<string, string>;
+  bodyText: string;
+  contentType: string;
+  byteLength: number;
+}
+
 export interface SafeFetchedListing {
   finalUrl: string;
   title: string;
@@ -339,16 +354,19 @@ export function createPinnedLookup(
   };
 }
 
-function isAllowedContentType(rawHeader: string | null): { allowed: boolean; normalized: string } {
+function isAllowedContentType(
+  rawHeader: string | null,
+  allowedContentTypes: readonly string[] = ALLOWED_CONTENT_TYPES,
+): { allowed: boolean; normalized: string } {
   if (!rawHeader) {
-    return { allowed: true, normalized: 'text/html' };
+    return { allowed: true, normalized: allowedContentTypes[0] ?? 'text/html' };
   }
   const normalized = rawHeader.split(';')[0]?.trim().toLowerCase() ?? '';
   if (!normalized) {
-    return { allowed: true, normalized: 'text/html' };
+    return { allowed: true, normalized: allowedContentTypes[0] ?? 'text/html' };
   }
   return {
-    allowed: ALLOWED_CONTENT_TYPES.includes(normalized),
+    allowed: allowedContentTypes.includes(normalized),
     normalized,
   };
 }
@@ -433,29 +451,52 @@ async function readBodyWithByteCap(
   return { buffer: Buffer.concat(chunks, totalBytes), byteLength: totalBytes };
 }
 
+const CAPTURED_RESPONSE_HEADERS = [
+  'content-type',
+  'x-wp-total',
+  'x-wp-totalpages',
+  'link',
+  'last-modified',
+] as const;
+
 /**
- * Fetches an arbitrary listing URL with strict SSRF protection:
+ * Fetches an arbitrary HTTPS URL as UTF-8 text (HTML, plain text, or JSON) with strict SSRF protection:
  * - HTTPS on port 443 only
  * - DNS validation + connect-time IP pinning via `undici` `Agent`
  * - Manual redirect handling (max 3 hops), re-validating every hop before connect
- * - 10s total timeout and 2 MB streaming response body cap
+ * - 10s total timeout (combined with optional caller `AbortSignal`) and 2 MB streaming body cap
  */
-export async function fetchSafeListingUrl(
+export async function fetchSafeText(
   rawUrl: string,
-  options: SafeFetchOptions = {},
-): Promise<SafeFetchedListing> {
+  options: SafeTextFetchOptions = {},
+): Promise<SafeFetchedText> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_MANUAL_FETCH_TIMEOUT_MS;
   const maxBytes = options.maxBytes ?? DEFAULT_MANUAL_FETCH_MAX_BYTES;
   const maxRedirects = options.maxRedirects ?? DEFAULT_MANUAL_FETCH_MAX_REDIRECTS;
   const userAgent = options.userAgent ?? DEFAULT_MANUAL_FETCH_USER_AGENT;
+  const allowedContentTypes = options.allowedContentTypes ?? ALLOWED_CONTENT_TYPES;
+  const acceptHeader =
+    options.acceptHeader ?? 'text/html, text/plain;q=0.9, application/xhtml+xml;q=0.8';
   const resolveHost = options.resolveHost ?? defaultResolveHost;
   const fetchImpl: FetchLike = options.fetchImpl ?? (undiciFetch as unknown as FetchLike);
 
   const deadlineMs = Date.now() + timeoutMs;
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => {
-    controller.abort(new DOMException('Manual listing fetch timed out', 'TimeoutError'));
+    controller.abort(new DOMException('Safe fetch timed out', 'TimeoutError'));
   }, timeoutMs);
+
+  const externalSignal = options.signal;
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason ?? new DOMException('Request aborted', 'AbortError'));
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
 
   let nextUrl = rawUrl;
   let redirects = 0;
@@ -486,7 +527,7 @@ export async function fetchSafeListingUrl(
           signal: controller.signal,
           headers: {
             'user-agent': userAgent,
-            accept: 'text/html, text/plain;q=0.9, application/xhtml+xml;q=0.8',
+            accept: acceptHeader,
           },
         });
       } catch (err) {
@@ -543,7 +584,10 @@ export async function fetchSafeListingUrl(
           );
         }
 
-        const contentTypeInfo = isAllowedContentType(response.headers.get('content-type'));
+        const contentTypeInfo = isAllowedContentType(
+          response.headers.get('content-type'),
+          allowedContentTypes,
+        );
         if (!contentTypeInfo.allowed) {
           await response.body?.cancel().catch(() => undefined);
           throw new ManualFetchError(
@@ -569,27 +613,20 @@ export async function fetchSafeListingUrl(
           maxBytes,
           controller.signal,
         );
-        const decoded = buffer.toString('utf8');
 
-        const isPlainText = contentTypeInfo.normalized === 'text/plain';
-        const rawText = isPlainText
-          ? truncateUtf8Bytes(
-              decoded
-                .replace(/\r\n/g, '\n')
-                .replace(/[ \t\f\v]+/g, ' ')
-                .replace(/\n{3,}/g, '\n\n')
-                .trim(),
-            )
-          : htmlToListingText(decoded);
-
-        const title = isPlainText
-          ? deriveTitleFromText(rawText, currentUrl)
-          : extractTitleFromHtml(decoded, currentUrl);
+        const headers: Record<string, string> = {};
+        for (const name of CAPTURED_RESPONSE_HEADERS) {
+          const value = response.headers.get(name);
+          if (value !== null) {
+            headers[name] = value;
+          }
+        }
 
         return {
           finalUrl: currentUrl.toString(),
-          title,
-          rawText,
+          status: response.status,
+          headers,
+          bodyText: buffer.toString('utf8'),
           contentType: contentTypeInfo.normalized,
           byteLength,
         };
@@ -610,5 +647,43 @@ export async function fetchSafeListingUrl(
     }
   } finally {
     clearTimeout(timeoutHandle);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
+}
+
+/**
+ * Fetches an arbitrary listing URL with strict SSRF protection and converts it
+ * into normalized plain text suited for LLM extraction and storage.
+ */
+export async function fetchSafeListingUrl(
+  rawUrl: string,
+  options: SafeFetchOptions = {},
+): Promise<SafeFetchedListing> {
+  const fetched = await fetchSafeText(rawUrl, options);
+  const currentUrl = new URL(fetched.finalUrl);
+  const isPlainText = fetched.contentType === 'text/plain';
+
+  const rawText = isPlainText
+    ? truncateUtf8Bytes(
+        fetched.bodyText
+          .replace(/\r\n/g, '\n')
+          .replace(/[ \t\f\v]+/g, ' ')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim(),
+      )
+    : htmlToListingText(fetched.bodyText);
+
+  const title = isPlainText
+    ? deriveTitleFromText(rawText, currentUrl)
+    : extractTitleFromHtml(fetched.bodyText, currentUrl);
+
+  return {
+    finalUrl: fetched.finalUrl,
+    title,
+    rawText,
+    contentType: fetched.contentType,
+    byteLength: fetched.byteLength,
+  };
 }

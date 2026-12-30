@@ -71,3 +71,65 @@ dialog::backdrop {
   inset: auto 0 0;
   border-block-end: 4px solid var(--color-accent);
 }
+
+/* Responsive accessible data table (Modern Web Guidance responsive-table pattern) */
+.ops-table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(640px, 80vh);
+  container-type: inline-size;
+}
+
+.ops-table {
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.ops-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+.ops-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  background-color: #ffffff;
+}
+
+@container (width < 640px) {
+  .ops-table,
+  .ops-table thead,
+  .ops-table tbody,
+  .ops-table tr,
+  .ops-table th,
+  .ops-table td {
+    display: block;
+  }
+
+  .ops-table thead {
+    display: none;
+  }
+
+  .ops-table tbody tr {
+    margin-block-end: 1rem;
+    border: 2px solid #d6d3d1;
+    border-radius: 0.75rem;
+    overflow: hidden;
+    background-color: #ffffff;
+  }
+
+  .ops-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background-color: #f5f5f4;
+    border-block-end: 1px solid #d6d3d1;
+  }
+
+  .ops-table td[data-label]::before {
+    content: attr(data-label) ": ";
+    font-weight: 700;
+  }
+}

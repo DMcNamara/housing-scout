@@ -55,10 +55,10 @@
 | Method & Path | Auth / Min Role | Request Body | Response & Behavior |
 | :--- | :--- | :--- | :--- |
 | `GET /api/hunts/:huntId/sources` | `owner` | — | Lists configured `ingestion_sources` and health metadata. |
-| `POST /api/hunts/:huntId/sources` | `owner` | `{ adapterType, label, config, enabled }` | Registers a source adapter on the hunt. |
+| `POST /api/hunts/:huntId/sources` | `owner` | `{ adapterType, label, config, enabled }` | Registers a runnable source adapter on the hunt (`400 ADAPTER_NOT_IMPLEMENTED` for unavailable v1.1 adapters; `409 SOURCE_ALREADY_EXISTS` for duplicate `adapterType` on the same hunt; SSRF check on `config.baseUrl`). |
 | `PATCH /api/hunts/:huntId/sources/:sourceId` | `owner` | `{ label?, config?, enabled? }` | Updates adapter settings or toggles `enabled`. |
-| `POST /api/hunts/:huntId/runs` | `owner` | `{ sourceIds?: string[] }` | Runs hunt ingestion + evaluation guarded by `pg_try_advisory_lock(hashtext(huntId))` (returns `409 RUN_ALREADY_IN_PROGRESS` if locked; normal scheduled execution runs via `apps/worker` on Cloud Scheduler). |
-| `GET /api/hunts/:huntId/runs` | `owner` | `?limit=25` | Returns `pipeline_runs` telemetry (`stats`, `token_usage`, `errors`, duration). |
+| `POST /api/hunts/:huntId/runs` | `owner` | `{ sourceIds?: string[] }` | Runs hunt ingestion + evaluation guarded by `pg_try_advisory_lock(hashtext(huntId))` with a bounded request timeout (`45s` default, returning `409 RUN_ALREADY_IN_PROGRESS` if locked; normal scheduled execution runs via `apps/worker` on Cloud Scheduler). |
+| `GET /api/hunts/:huntId/runs` | `owner` | `?limit=25` | Returns `pipeline_runs` telemetry (`stats`, `token_usage`, `errors`, `durationMs`) and `monthlyBudget` (`allowed`, `spentUsd`, `budgetUsd`, `remainingUsd`). |
 
 ### 2.5 Zero-Login Email Action Endpoints (7-Day HMAC)
 
