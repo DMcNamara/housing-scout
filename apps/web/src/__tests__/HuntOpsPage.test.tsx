@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import type {
+  ExtractedFeatures,
   HuntDetailResponse,
   IngestionSourceDetailDto,
   ListRunsResponse,
+  OpsSummaryResponse,
+  SeenListingDto,
 } from '@housing-scout/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -117,6 +120,130 @@ function makeRunsResponse(): ListRunsResponse {
   };
 }
 
+function makeSummary(): OpsSummaryResponse {
+  return {
+    window: '30d',
+    runs: {
+      total: 31,
+      scheduled: 30,
+      manual: 1,
+      withErrors: 2,
+      lastStartedAt: '2026-12-30T11:00:00.000Z',
+      fetched: 360,
+      skippedSeen: 340,
+      extracted: 20,
+      rejectedHardFilter: 12,
+      rejectedJudge: 3,
+      saved: 5,
+      rejectionsByCode: [
+        { code: 'OVER_MAX_RENT', count: 9 },
+        { code: 'JUDGE_REJECTED', count: 3 },
+      ],
+      withoutBreakdown: 1,
+    },
+    listings: {
+      tracked: 22,
+      tabCounts: { needsReview: 2, interested: 2, appliedWaitlisted: 1, passed: 0 },
+    },
+    digest: { lastSentLocalDate: '2026-12-30', subscriberCount: 2 },
+    feedback: {
+      total: 140,
+      bySource: { web: 100, email_link: 40 },
+      byRating: { interested: 70, maybe: 40, not_a_fit: 29 },
+      byReportFlag: { listing_gone: 0, bad_data: 1, scam_suspected: 0 },
+      recent: [
+        {
+          id: '01950000-0000-7000-8000-000000000501',
+          createdAt: '2026-12-30T15:00:00.000Z',
+          userName: null,
+          source: 'email_link',
+          listingId: '01950000-0000-7000-8000-000000000502',
+          listingTitle: 'Harborview Senior',
+          rating: 'interested',
+          reportFlag: null,
+          commentText: '<b>Close to the train</b>',
+        },
+      ],
+    },
+  };
+}
+
+const unknown = { value: null, confidence: 'unknown' as const, quote: null };
+
+function makeFeatures(): ExtractedFeatures {
+  return {
+    unitOfferings: [
+      {
+        label: '1BR',
+        bedrooms: { value: 1, confidence: 'high', quote: 'one bedroom' },
+        monthlyRent: { value: 3000, confidence: 'low', quote: 'rent is $3,000' },
+        rentIsIncomeBased: unknown,
+        amiTiers: { value: [50], confidence: 'high', quote: '50% AMI' },
+        minAnnualIncomeRequiredUsd: unknown,
+        maxAnnualIncomeCapUsd: unknown,
+      },
+    ],
+    utilitiesIncluded: unknown,
+    petsAllowed: unknown,
+    petNotes: unknown,
+    acType: unknown,
+    laundry: unknown,
+    hasParking: unknown,
+    accessibility: {
+      hasElevator: { value: true, confidence: 'high', quote: 'elevator building' },
+      isGroundFloor: unknown,
+      isUpperFloorWalkup: unknown,
+      stepFreeEntrance: unknown,
+      adaAccommodations: unknown,
+    },
+    eligibility: {
+      isIncomeRestricted: unknown,
+      ageRestrictedMin: unknown,
+      acceptsVouchers: unknown,
+    },
+    availability: { type: unknown, availableDate: unknown, applicationDeadline: unknown },
+    contactPhone: unknown,
+    scamOrDuplicateRedFlags: [],
+  };
+}
+
+function makeSeen(n: number, overrides: Partial<SeenListingDto> = {}): SeenListingDto {
+  return {
+    id: `01950000-0000-7000-8000-00000000060${n}`,
+    sourceId: '01950000-0000-7000-8000-000000000301',
+    sourceLabel: 'LIHP',
+    title: `Home ${n}`,
+    url: `https://example.org/${n}`,
+    outcome: 'saved',
+    rejectReason: null,
+    judgeScore: null,
+    judgeSummary: null,
+    extractedFeatures: null,
+    listingId: null,
+    applicationStatus: null,
+    firstSeenAt: '2026-12-29T11:00:00.000Z',
+    lastSeenAt: '2026-12-30T11:00:00.000Z',
+    ...overrides,
+  };
+}
+
+/** Serves the whole page; `overrides` replaces the reply for any URL containing its key. */
+function stubOpsApi(overrides: Record<string, (url: string) => Response> = {}) {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  const fetchMock = vi.fn(async (url: string) => {
+    for (const [part, reply] of Object.entries(overrides)) {
+      if (url.includes(part)) return reply(url);
+    }
+    if (url.includes('/ops/summary')) return json(makeSummary());
+    if (url.includes('/ops/seen-listings')) return json({ items: [], nextCursor: null });
+    if (url.includes('/sources')) return json({ sources: [makeSource()] });
+    if (url.includes('/runs')) return json(makeRunsResponse());
+    return json(makeDetail('owner'));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
 function renderWithClient(node: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -156,7 +283,7 @@ describe('HuntOpsPage', () => {
 
     const { container } = renderWithClient(<HuntOpsPage huntId={huntId} />);
 
-    expect(await screen.findByText('LIHP Nassau & Suffolk')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'LIHP Nassau & Suffolk' })).toBeTruthy();
     expect(screen.getByText('Manual On-Demand')).toBeTruthy();
     expect(screen.queryByText('Add a Source')).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Pause Source' })).toHaveLength(1);
@@ -207,7 +334,7 @@ describe('HuntOpsPage', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     renderWithClient(<HuntOpsPage huntId={huntId} />);
-    await screen.findByText('LIHP Nassau & Suffolk');
+    await screen.findByRole('heading', { name: 'LIHP Nassau & Suffolk' });
 
     // Pause source
     fireEvent.click(screen.getByRole('button', { name: 'Pause Source' }));
@@ -234,5 +361,93 @@ describe('HuntOpsPage', () => {
     renderWithClient(<HuntOpsPage huntId={huntId} />);
     expect(await screen.findByText('Owner access required')).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows run totals, rejection reasons, and interactions as plain text', async () => {
+    const fetchMock = stubOpsApi();
+    renderWithClient(<HuntOpsPage huntId={huntId} />);
+
+    expect(await screen.findByText(/Rent too high/)).toBeTruthy();
+    expect(screen.getByText(/1 older run did not record reasons/)).toBeTruthy();
+    expect(screen.getByText('Showing the latest 1 of 140.')).toBeTruthy();
+    expect(screen.getByText('<b>Close to the train</b>')).toBeTruthy();
+    expect(screen.getByText('Former member')).toBeTruthy();
+    // The stubbed run predates the breakdown, so missing counts are not shown as zero.
+    expect(await screen.findByText('1 rules · Not recorded AI')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'All time' }));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url]) => url.includes('window=all'))).toBe(true);
+    });
+  });
+
+  it('expands extracted fields, handles missing data, filters, and pages', async () => {
+    const page = (url: string) => {
+      const second = url.includes('cursor=');
+      const items = second
+        ? [makeSeen(4, { title: 'Second page home' })]
+        : [
+            makeSeen(1, {
+              outcome: 'rejected_hard_filter',
+              rejectReason: 'OVER_MAX_RENT: Monthly rent ($3000) exceeds ceiling ($2750).',
+              extractedFeatures: makeFeatures(),
+            }),
+            makeSeen(2, { outcome: 'merged', rejectReason: 'MERGED_CROSS_SOURCE' }),
+            makeSeen(3, { title: null, url: 'javascript:alert(1)' }),
+          ];
+      return new Response(JSON.stringify({ items, nextCursor: second ? null : makeSeen(3).id }), {
+        status: 200,
+      });
+    };
+    const fetchMock = stubOpsApi({ '/ops/seen-listings': page });
+    const { container } = renderWithClient(<HuntOpsPage huntId={huntId} />);
+
+    expect(await screen.findByText('1 BR: $3,000 (low)')).toBeTruthy();
+    expect(screen.getByText('Monthly rent ($3000) exceeds ceiling ($2750).')).toBeTruthy();
+    expect(screen.getByText('Details not recorded')).toBeTruthy();
+    expect(screen.getByText('Title not recorded').closest('a')).toBeNull();
+    expect(screen.getByText('Home 1').closest('a')?.rel).toBe('noopener noreferrer');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check Details for Home 1' }));
+    expect(screen.getByText('rent is $3,000')).toBeTruthy();
+    expect(screen.getByText('Confidence: low')).toBeTruthy();
+    const results = await axe(container);
+    expect(
+      results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical'),
+    ).toEqual([]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show More Listings' }));
+    expect(await screen.findByText('Second page home')).toBeTruthy();
+    expect(screen.getByText('Home 1')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'rejected_judge' } });
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url]) => url.includes('outcome=rejected_judge'))).toBe(
+        true,
+      );
+    });
+  });
+
+  it('keeps other sections usable when the summary fails', async () => {
+    stubOpsApi({ '/ops/summary': () => new Response('{}', { status: 500 }) });
+    renderWithClient(<HuntOpsPage huntId={huntId} />);
+    expect(await screen.findByText(/The overview is unavailable right now/)).toBeTruthy();
+    expect(await screen.findByText('12 fetched · 10 unchanged')).toBeTruthy();
+    expect(screen.getByText('No listings match these choices.')).toBeTruthy();
+  });
+
+  it('loads up to 100 runs on request', async () => {
+    const base = makeRunsResponse();
+    const [template] = base.runs;
+    if (!template) throw new Error('Expected a run.');
+    const runs = Array.from({ length: 25 }, (_, i) => ({ ...template, id: `run-${i}` }));
+    const fetchMock = stubOpsApi({
+      '/runs?': () => new Response(JSON.stringify({ ...base, runs }), { status: 200 }),
+    });
+    renderWithClient(<HuntOpsPage huntId={huntId} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show More Runs' }));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url]) => url.includes('limit=100'))).toBe(true);
+    });
   });
 });

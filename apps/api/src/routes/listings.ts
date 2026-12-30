@@ -37,6 +37,7 @@ import {
   HuntIdParamsSchema,
   HuntListingParamsSchema,
   isValidCalendarDate,
+  JUDGE_REJECTED_CODE,
   type ListingCardDto,
   type ListingFeedbackDto,
   type ListingTabCounts,
@@ -46,6 +47,7 @@ import {
   localDeadlineToUtcDate,
   ManualListingRequestSchema,
   ManualListingResponseSchema,
+  type PipelineRunStatsDto,
   UpdateListingStatusRequestSchema,
   UpdateListingStatusResponseSchema,
 } from '@housing-scout/shared';
@@ -167,7 +169,7 @@ function mergeForcePersistCons(
   return merged;
 }
 
-async function computeTabCounts(db: Database, huntId: string): Promise<ListingTabCounts> {
+export async function computeTabCounts(db: Database, huntId: string): Promise<ListingTabCounts> {
   const [row] = await db
     .select({
       needsReview: sql<number>`count(*) filter (where ${listings.applicationStatus} = 'new')::int`,
@@ -839,7 +841,11 @@ export function registerListingRoutes(
               judged: 0,
               persistedStrong: 0,
               persistedPossible: 0,
-            },
+              rejectedJudge: 0,
+              persistedWeak: 0,
+              rejectionsByCode: {},
+              adapterTypes: ['manual'],
+            } satisfies PipelineRunStatsDto,
             tokenUsage: failure
               ? { ...failure.tokenTotals }
               : { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0, byStage: {} },
@@ -875,7 +881,21 @@ export function registerListingRoutes(
             : null;
 
       const completedAt = new Date();
-      const persistedStats = {
+      const evaluation = result.disposition === 'rejected_hard_filter' ? null : result.evaluation;
+      const snapshot = {
+        title: finalTitle,
+        url: finalUrl ?? null,
+        extractedFeatures: result.extractedFeatures,
+        judgeScore: evaluation?.score ?? null,
+        judgeSummary: evaluation?.plainEnglishSummary ?? null,
+      };
+      const rejectionCode =
+        result.disposition === 'rejected_hard_filter'
+          ? result.rejectRuleCode
+          : shouldPersist
+            ? null
+            : JUDGE_REJECTED_CODE;
+      const persistedStats: PipelineRunStatsDto = {
         fetched: 1,
         skippedSeen: 0,
         extracted: 1,
@@ -893,6 +913,10 @@ export function registerListingRoutes(
           result.evaluation.tier === 'possible'
             ? 1
             : 0,
+        rejectedJudge: rejectionCode === JUDGE_REJECTED_CODE ? 1 : 0,
+        persistedWeak: shouldPersist && evaluation?.tier === 'weak' ? 1 : 0,
+        rejectionsByCode: rejectionCode ? { [rejectionCode]: 1 } : {},
+        adapterTypes: ['manual'],
       };
 
       const persistedListingId = await db.transaction(async (tx) => {
@@ -926,6 +950,7 @@ export function registerListingRoutes(
             contentHash,
             disposition: seenDisposition,
             rejectReason,
+            ...snapshot,
             firstSeenAt: completedAt,
             lastSeenAt: completedAt,
           })
@@ -935,6 +960,7 @@ export function registerListingRoutes(
               contentHash,
               disposition: seenDisposition,
               rejectReason,
+              ...snapshot,
               lastSeenAt: completedAt,
             },
           })

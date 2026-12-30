@@ -28,6 +28,7 @@ import {
   SEEN_DISPOSITIONS,
   StructuredCriteriaSchema,
   sanitizeCriteriaForLlm,
+  startOfRecentLocalDays,
   VOUCHER_TYPES,
 } from '../index.js';
 
@@ -699,6 +700,30 @@ describe.each([
       expect(() => formatLocalDeadline('2026-02-30', 'America/New_York')).toThrow();
       expect(() => formatLocalDeadline('2027-01-15', 'Not/A_Zone')).toThrow();
     });
+  });
+});
+
+describe.each([
+  { mode: 'Temporal', run: <T>(fn: () => T) => fn() },
+  { mode: 'Intl fallback', run: withTemporalDisabled },
+])('startOfRecentLocalDays ($mode)', ({ run }) => {
+  const start = (days: number, tz: string, now: string) =>
+    run(() => startOfRecentLocalDays(days, tz, new Date(now)).toISOString());
+
+  it('counts the local day containing now as day one', () => {
+    // 03:00Z on Dec 31 is still Dec 30 in New York.
+    expect(start(1, 'America/New_York', '2026-12-31T03:00:00Z')).toBe('2026-12-30T05:00:00.000Z');
+    expect(start(30, 'America/New_York', '2026-12-31T03:00:00Z')).toBe('2026-12-01T05:00:00.000Z');
+  });
+
+  it('uses local midnight on the far side of both clock changes', () => {
+    expect(start(30, 'America/New_York', '2027-03-20T16:00:00Z')).toBe('2027-02-19T05:00:00.000Z');
+    expect(start(30, 'America/New_York', '2026-11-15T16:00:00Z')).toBe('2026-10-17T04:00:00.000Z');
+  });
+
+  it('rejects invalid input', () => {
+    expect(() => start(0, 'America/New_York', '2026-12-31T03:00:00Z')).toThrow(/day count/);
+    expect(() => start(30, 'Not/AZone', '2026-12-31T03:00:00Z')).toThrow(/timezone/);
   });
 });
 

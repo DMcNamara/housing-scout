@@ -28,6 +28,7 @@ import { registerHuntRoutes } from './routes/hunts.js';
 import { registerListingRoutes } from './routes/listings.js';
 import { registerMemberRoutes } from './routes/members.js';
 import { registerOpsRoutes } from './routes/ops.js';
+import { registerOpsMonitoringRoutes } from './routes/ops-monitoring.js';
 import { redactTokenFromUrl } from './telemetry/scrub.js';
 
 export interface BuildAppOptions {
@@ -206,6 +207,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         emailSender: options.emailSender,
         appBaseUrl: options.appBaseUrl,
       });
+      registerOpsMonitoringRoutes(app, { db: options.db, requireAuth });
       registerOpsRoutes(app, {
         db: options.db,
         requireAuth,

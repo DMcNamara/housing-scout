@@ -288,6 +288,28 @@ export function localDeadlineToUtcDate(deadlineDateYYYYMMDD: string, tz: string)
 }
 
 /**
+ * Returns the instant at which the last `days` local calendar days began in `tz`, counting the
+ * local day containing `now` as the first (so `days = 1` is local midnight today).
+ */
+export function startOfRecentLocalDays(days: number, tz: string, now: Date = new Date()): Date {
+  if (!Number.isInteger(days) || days < 1) {
+    throw new Error(`Invalid day count: ${String(days)}`);
+  }
+  if (!isValidIanaTimezone(tz)) {
+    throw new Error(`Invalid IANA timezone: ${tz}`);
+  }
+  const startDate = subtractDays(getLocalDateString(now, tz), days - 1);
+  const temporal = (globalThis as { Temporal?: typeof Temporal }).Temporal;
+  if (temporal) {
+    return new Date(
+      temporal.PlainDate.from(startDate).toZonedDateTime(tz).startOfDay().epochMilliseconds,
+    );
+  }
+  const { year, month, day } = parsePlainDate(startDate);
+  return new Date(resolveLocalInstantMsFallback(year, month, day, 0, 0, tz));
+}
+
+/**
  * Formats a `YYYY-MM-DD` lottery/waitlist deadline for senior-readable display
  * strictly in `tz` with timezone abbreviation (e.g., `Friday, Jan 15, 2027 — Apply by 11:59 PM EST`).
  */

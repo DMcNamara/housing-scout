@@ -3,13 +3,21 @@ import {
   formatLocalDateTime,
   type IngestionLastStatus,
   type IngestionSourceDetailDto,
+  type OpsSummaryWindow,
+  type PipelineRunStatsDto,
 } from '@housing-scout/shared';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useState } from 'react';
+import { EvaluatedListings } from '../components/ops/EvaluatedListings.js';
+import { InteractionsLog } from '../components/ops/InteractionsLog.js';
+import { rejectionLabel, SHORT_ADAPTER_LABELS } from '../components/ops/labels.js';
+import { OpsOverview } from '../components/ops/OpsOverview.js';
+import { OpsTable } from '../components/ops/OpsTable.js';
 import {
   ApiError,
   fetchHuntDetail,
+  fetchOpsSummary,
   listHuntRuns,
   listHuntSources,
   triggerHuntRun,
@@ -64,10 +72,46 @@ function formatUsd(amount: number): string {
   return `$${amount.toFixed(amount > 0 && amount < 0.01 ? 4 : 2)}`;
 }
 
+const INITIAL_RUN_LIMIT = 25;
+const MAX_RUN_LIMIT = 100;
+
+const RUN_COLUMNS = [
+  'Started',
+  'Trigger',
+  'Sources',
+  'Duration',
+  'Fetched / Unchanged',
+  'Evaluated',
+  'Rejected (Rules / AI)',
+  'Saved',
+  'Tokens & Cost',
+  'Errors',
+] as const;
+
+function RejectedCell({ stats }: { stats: PipelineRunStatsDto }) {
+  const counts = `${stats.rejectedHardFilter} rules · ${stats.rejectedJudge ?? 'Not recorded'} AI`;
+  const reasons = Object.entries(stats.rejectionsByCode ?? {}).sort((a, b) => b[1] - a[1]);
+  if (reasons.length === 0) return counts;
+  return (
+    <details>
+      <summary className="cursor-pointer font-semibold underline">{counts}</summary>
+      <ul className="mt-2 space-y-1">
+        {reasons.map(([code, count]) => (
+          <li key={code}>
+            <strong>{count}</strong> · {rejectionLabel(code)}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
   const queryClient = useQueryClient();
   const runsCaptionId = useId();
 
+  const [summaryWindow, setSummaryWindow] = useState<OpsSummaryWindow>('30d');
+  const [runLimit, setRunLimit] = useState(INITIAL_RUN_LIMIT);
   const [runningNow, setRunningNow] = useState(false);
   const [runNotice, setRunNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(
     null,
@@ -92,8 +136,15 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
   });
 
   const runsQuery = useQuery({
-    queryKey: ['hunt-runs', huntId],
-    queryFn: () => listHuntRuns(huntId, 25),
+    queryKey: ['hunt-runs', huntId, runLimit],
+    queryFn: () => listHuntRuns(huntId, runLimit),
+    enabled: isOwner,
+    placeholderData: keepPreviousData,
+  });
+
+  const summaryQuery = useQuery({
+    queryKey: ['hunt-ops-summary', huntId, summaryWindow],
+    queryFn: () => fetchOpsSummary(huntId, summaryWindow),
     enabled: isOwner,
   });
 
@@ -108,6 +159,8 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['hunt-sources', huntId] }),
       queryClient.invalidateQueries({ queryKey: ['hunt-runs', huntId] }),
+      queryClient.invalidateQueries({ queryKey: ['hunt-ops-summary', huntId] }),
+      queryClient.invalidateQueries({ queryKey: ['hunt-seen-listings', huntId] }),
       queryClient.invalidateQueries({ queryKey: ['hunt-listings', huntId] }),
       queryClient.invalidateQueries({ queryKey: ['hunt', huntId] }),
     ]);
@@ -225,8 +278,8 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
             Sources & Pipeline Runs
           </h1>
           <p className="mt-1 text-lg text-stone-800">
-            Manage where Housing Scout checks for listings, see recent runs, and monitor monthly AI
-            review costs.
+            Manage where Housing Scout checks for listings, see what each run found, and check why
+            listings were saved or rejected.
           </p>
         </div>
 
@@ -254,6 +307,14 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
           {runNotice.text}
         </div>
       ) : null}
+
+      <OpsOverview
+        summary={summaryQuery.data}
+        isError={summaryQuery.isError}
+        window={summaryWindow}
+        onWindowChange={setSummaryWindow}
+        timezone={hunt.timezone}
+      />
 
       {/* Monthly AI Spend */}
       <section className="rounded-2xl border-2 border-stone-300 bg-white p-6">
@@ -409,105 +470,100 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
 
         {runsQuery.isLoading ? (
           <p className="text-lg text-stone-800">Loading recent runs…</p>
+        ) : runsQuery.isError && runs.length === 0 ? (
+          <p role="alert" className="text-lg font-medium text-red-950">
+            Pipeline runs are unavailable right now. Please refresh the page to try again.
+          </p>
         ) : runs.length === 0 ? (
           <p className="rounded-2xl border-2 border-stone-300 bg-white p-6 text-lg text-stone-800">
             No pipeline runs recorded yet. Select <strong>Run Sources Now</strong> to check your
             sources.
           </p>
         ) : (
-          <section
-            // biome-ignore lint/a11y/noNoninteractiveTabindex: WCAG scrollable-region keyboard access per responsive-table guidance
-            tabIndex={0}
-            aria-labelledby={runsCaptionId}
-            className="ops-table-wrapper rounded-2xl border-2 border-stone-300 bg-white"
+          <OpsTable
+            captionId={runsCaptionId}
+            caption={`Pipeline runs for ${hunt.name} (${hunt.timezone})`}
+            columns={RUN_COLUMNS}
           >
-            <table className="ops-table text-left text-base text-stone-950">
-              <caption
-                id={runsCaptionId}
-                className="border-b-2 border-stone-200 bg-stone-50 px-4 py-3 text-left text-lg font-bold text-stone-950"
-              >
-                Pipeline runs for {hunt.name} ({hunt.timezone})
-              </caption>
-              <thead className="bg-stone-100 text-stone-950">
-                <tr>
-                  <th scope="col" className="border-b-2 border-stone-300 px-4 py-3 font-bold">
-                    Started
+            {runs.map((run) => {
+              const totalTokens = run.tokenUsage.promptTokens + run.tokenUsage.completionTokens;
+              return (
+                <tr key={run.id} className="border-b border-stone-200 last:border-b-0">
+                  <th scope="row" className="whitespace-nowrap px-4 py-3 font-semibold">
+                    {formatLocalDateTime(run.startedAt, hunt.timezone)}
                   </th>
-                  <th scope="col" className="border-b-2 border-stone-300 px-4 py-3 font-bold">
-                    Trigger
-                  </th>
-                  <th scope="col" className="border-b-2 border-stone-300 px-4 py-3 font-bold">
-                    Duration
-                  </th>
-                  <th scope="col" className="border-b-2 border-stone-300 px-4 py-3 font-bold">
-                    Fetched / Skipped
-                  </th>
-                  <th scope="col" className="border-b-2 border-stone-300 px-4 py-3 font-bold">
-                    Matches (Strong / Possible)
-                  </th>
-                  <th scope="col" className="border-b-2 border-stone-300 px-4 py-3 font-bold">
-                    Tokens & Cost
-                  </th>
-                  <th scope="col" className="border-b-2 border-stone-300 px-4 py-3 font-bold">
-                    Errors
-                  </th>
+                  <td data-label="Trigger" className="px-4 py-3 capitalize">
+                    {run.trigger}
+                  </td>
+                  <td data-label="Sources" className="px-4 py-3">
+                    {run.stats.adapterTypes
+                      ? run.stats.adapterTypes.map((t) => SHORT_ADAPTER_LABELS[t]).join(', ') ||
+                        'None'
+                      : 'Not recorded'}
+                  </td>
+                  <td data-label="Duration" className="whitespace-nowrap px-4 py-3">
+                    {formatDuration(run.durationMs)}
+                  </td>
+                  <td data-label="Fetched / Unchanged" className="whitespace-nowrap px-4 py-3">
+                    {run.stats.fetched} fetched · {run.stats.skippedSeen} unchanged
+                  </td>
+                  <td data-label="Evaluated" className="px-4 py-3">
+                    {run.stats.extracted}
+                  </td>
+                  <td data-label="Rejected (Rules / AI)" className="whitespace-nowrap px-4 py-3">
+                    <RejectedCell stats={run.stats} />
+                  </td>
+                  <td data-label="Saved" className="whitespace-nowrap px-4 py-3">
+                    {run.stats.persistedStrong} strong · {run.stats.persistedPossible} possible
+                    {run.stats.persistedWeak ? ` · ${run.stats.persistedWeak} weak` : ''}
+                  </td>
+                  <td data-label="Tokens & Cost" className="whitespace-nowrap px-4 py-3">
+                    {totalTokens.toLocaleString('en-US')} tokens ·{' '}
+                    {formatUsd(run.tokenUsage.estimatedCostUsd)}
+                  </td>
+                  <td data-label="Errors" className="px-4 py-3">
+                    {run.errors.length === 0 ? (
+                      <span className="font-medium text-emerald-950">None</span>
+                    ) : (
+                      <details>
+                        <summary className="cursor-pointer font-bold text-red-950 underline">
+                          {run.errors.length} error{run.errors.length === 1 ? '' : 's'}
+                        </summary>
+                        <ul className="mt-2 space-y-1 text-sm text-red-950">
+                          {run.errors.map((err) => (
+                            <li
+                              key={`${run.id}-${err.sourceId ?? 'src'}-${err.externalId ?? 'ext'}-${err.stage}-${err.code}-${err.message}`}
+                            >
+                              <strong>{err.code}</strong>: {err.message}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {runs.map((run) => {
-                  const totalTokens = run.tokenUsage.promptTokens + run.tokenUsage.completionTokens;
-                  return (
-                    <tr key={run.id} className="border-b border-stone-200 last:border-b-0">
-                      <th scope="row" className="whitespace-nowrap px-4 py-3 font-semibold">
-                        {formatLocalDateTime(run.startedAt, hunt.timezone)}
-                      </th>
-                      <td data-label="Trigger" className="px-4 py-3 capitalize">
-                        {run.trigger}
-                      </td>
-                      <td data-label="Duration" className="whitespace-nowrap px-4 py-3">
-                        {formatDuration(run.durationMs)}
-                      </td>
-                      <td data-label="Fetched / Skipped" className="whitespace-nowrap px-4 py-3">
-                        {run.stats.fetched} fetched · {run.stats.skippedSeen} unchanged
-                      </td>
-                      <td
-                        data-label="Matches (Strong / Possible)"
-                        className="whitespace-nowrap px-4 py-3"
-                      >
-                        {run.stats.persistedStrong} strong · {run.stats.persistedPossible} possible
-                      </td>
-                      <td data-label="Tokens & Cost" className="whitespace-nowrap px-4 py-3">
-                        {totalTokens.toLocaleString('en-US')} tokens ·{' '}
-                        {formatUsd(run.tokenUsage.estimatedCostUsd)}
-                      </td>
-                      <td data-label="Errors" className="px-4 py-3">
-                        {run.errors.length === 0 ? (
-                          <span className="font-medium text-emerald-950">None</span>
-                        ) : (
-                          <details>
-                            <summary className="cursor-pointer font-bold text-red-950 underline">
-                              {run.errors.length} error{run.errors.length === 1 ? '' : 's'}
-                            </summary>
-                            <ul className="mt-2 space-y-1 text-sm text-red-950">
-                              {run.errors.map((err) => (
-                                <li
-                                  key={`${run.id}-${err.sourceId ?? 'src'}-${err.externalId ?? 'ext'}-${err.stage}-${err.code}-${err.message}`}
-                                >
-                                  <strong>{err.code}</strong>: {err.message}
-                                </li>
-                              ))}
-                            </ul>
-                          </details>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </section>
+              );
+            })}
+          </OpsTable>
         )}
+        {runLimit < MAX_RUN_LIMIT && runs.length >= runLimit ? (
+          <button
+            type="button"
+            onClick={() => setRunLimit(MAX_RUN_LIMIT)}
+            className="tap-target rounded-xl border-2 border-stone-700 bg-white px-5 py-2 text-lg font-semibold text-stone-950 hover:bg-stone-100 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-blue-800"
+          >
+            Show More Runs
+          </button>
+        ) : null}
       </section>
+
+      <EvaluatedListings huntId={huntId} sources={sources} timezone={hunt.timezone} />
+
+      <InteractionsLog
+        summary={summaryQuery.data}
+        isError={summaryQuery.isError}
+        timezone={hunt.timezone}
+      />
     </div>
   );
 }

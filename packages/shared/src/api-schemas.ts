@@ -11,7 +11,9 @@ import {
   INVITE_ROLES,
   JUDGE_TIERS,
   LISTING_TRIAGE_TABS,
+  OPS_SUMMARY_WINDOWS,
   PIPELINE_TRIGGERS,
+  SEEN_LISTING_OUTCOMES,
 } from './enums.js';
 import {
   ExtractedFeaturesSchema,
@@ -463,6 +465,11 @@ export const PipelineRunStatsDtoSchema = z.object({
   judged: z.number().int().nonnegative(),
   persistedStrong: z.number().int().nonnegative(),
   persistedPossible: z.number().int().nonnegative(),
+  // Absent on runs recorded before M8, so callers can tell "not recorded" from zero.
+  rejectedJudge: z.number().int().nonnegative().optional(),
+  persistedWeak: z.number().int().nonnegative().optional(),
+  rejectionsByCode: z.record(z.string(), z.number().int().nonnegative()).optional(),
+  adapterTypes: z.array(z.enum(ADAPTER_TYPES)).optional(),
 });
 export type PipelineRunStatsDto = z.infer<typeof PipelineRunStatsDtoSchema>;
 
@@ -538,3 +545,101 @@ export const ListRunsResponseSchema = z.object({
   monthlyBudget: MonthlyBudgetSummaryDtoSchema,
 });
 export type ListRunsResponse = z.infer<typeof ListRunsResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// M8 — Hunt Monitoring (owner only)
+// ---------------------------------------------------------------------------
+
+/** Most recent feedback entries returned by the ops summary. */
+export const OPS_RECENT_FEEDBACK_LIMIT = 100;
+
+const countSchema = z.number().int().nonnegative();
+
+export const OpsSummaryQuerySchema = z.object({
+  window: z.enum(OPS_SUMMARY_WINDOWS).default('30d'),
+});
+export type OpsSummaryQuery = z.infer<typeof OpsSummaryQuerySchema>;
+
+export const OpsFeedbackItemSchema = z.object({
+  id: z.string().uuid(),
+  createdAt: z.string(),
+  userName: z.string().nullable(),
+  source: z.enum(FEEDBACK_SOURCES),
+  listingId: z.string().uuid(),
+  listingTitle: z.string(),
+  rating: z.enum(FEEDBACK_RATINGS).nullable(),
+  reportFlag: z.enum(FEEDBACK_REPORT_FLAGS).nullable(),
+  commentText: z.string().nullable(),
+});
+export type OpsFeedbackItem = z.infer<typeof OpsFeedbackItemSchema>;
+
+export const OpsSummaryResponseSchema = z.object({
+  window: z.enum(OPS_SUMMARY_WINDOWS),
+  runs: z.object({
+    total: countSchema,
+    scheduled: countSchema,
+    manual: countSchema,
+    withErrors: countSchema,
+    lastStartedAt: z.string().nullable(),
+    fetched: countSchema,
+    skippedSeen: countSchema,
+    extracted: countSchema,
+    rejectedHardFilter: countSchema,
+    rejectedJudge: countSchema,
+    saved: countSchema,
+    rejectionsByCode: z.array(z.object({ code: z.string(), count: countSchema })),
+    withoutBreakdown: countSchema,
+  }),
+  listings: z.object({
+    tracked: countSchema,
+    tabCounts: ListingTabCountsSchema,
+  }),
+  digest: z.object({
+    lastSentLocalDate: z.string().nullable(),
+    subscriberCount: countSchema,
+  }),
+  feedback: z.object({
+    total: countSchema,
+    bySource: z.object({ web: countSchema, email_link: countSchema }),
+    byRating: z.object({ interested: countSchema, maybe: countSchema, not_a_fit: countSchema }),
+    byReportFlag: z.object({
+      listing_gone: countSchema,
+      bad_data: countSchema,
+      scam_suspected: countSchema,
+    }),
+    recent: z.array(OpsFeedbackItemSchema).max(OPS_RECENT_FEEDBACK_LIMIT),
+  }),
+});
+export type OpsSummaryResponse = z.infer<typeof OpsSummaryResponseSchema>;
+
+export const ListSeenListingsQuerySchema = z.object({
+  outcome: z.enum(['saved', 'rejected_hard_filter', 'rejected_judge', 'merged']).optional(),
+  sourceId: z.string().uuid().optional(),
+  cursor: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(25),
+});
+export type ListSeenListingsQuery = z.infer<typeof ListSeenListingsQuerySchema>;
+
+export const SeenListingDtoSchema = z.object({
+  id: z.string().uuid(),
+  sourceId: z.string().uuid(),
+  sourceLabel: z.string(),
+  title: z.string().nullable(),
+  url: z.string().nullable(),
+  outcome: z.enum(SEEN_LISTING_OUTCOMES),
+  rejectReason: z.string().nullable(),
+  judgeScore: z.number().int().min(0).max(100).nullable(),
+  judgeSummary: z.string().nullable(),
+  extractedFeatures: ExtractedFeaturesSchema.nullable(),
+  listingId: z.string().uuid().nullable(),
+  applicationStatus: z.enum(APPLICATION_STATUSES).nullable(),
+  firstSeenAt: z.string(),
+  lastSeenAt: z.string(),
+});
+export type SeenListingDto = z.infer<typeof SeenListingDtoSchema>;
+
+export const ListSeenListingsResponseSchema = z.object({
+  items: z.array(SeenListingDtoSchema),
+  nextCursor: z.string().uuid().nullable(),
+});
+export type ListSeenListingsResponse = z.infer<typeof ListSeenListingsResponseSchema>;

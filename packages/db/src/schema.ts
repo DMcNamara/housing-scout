@@ -206,6 +206,12 @@ export const seenListings = pgTable(
     contentHash: text('content_hash').notNull(),
     disposition: text('disposition', { enum: SEEN_DISPOSITIONS }).notNull(),
     rejectReason: text('reject_reason'),
+    // Snapshot of the latest evaluation, saved or rejected (specs/11 §2.1). Owner-only data.
+    title: text('title'),
+    url: text('url'),
+    extractedFeatures: jsonb('extracted_features').$type<ExtractedFeatures>(),
+    judgeScore: integer('judge_score'),
+    judgeSummary: text('judge_summary'),
     firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).notNull().defaultNow(),
     lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -217,6 +223,10 @@ export const seenListings = pgTable(
     ),
     index('seen_listings_hunt_addr_hash_idx').on(table.huntId, table.canonicalAddressHash),
     enumCheck('seen_listings_disposition_check', table.disposition, SEEN_DISPOSITIONS),
+    check(
+      'seen_listings_judge_score_check',
+      sql`${table.judgeScore} >= 0 AND ${table.judgeScore} <= 100`,
+    ),
   ],
 );
 

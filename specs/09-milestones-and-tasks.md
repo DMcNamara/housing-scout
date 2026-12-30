@@ -126,10 +126,10 @@ flowchart TD
 
 Full specification: [`11-hunt-monitoring.md`](./11-hunt-monitoring.md).
 
-- [ ] Add `title`, `url`, `extracted_features`, `judge_score`, and `judge_summary` to `seen_listings` with a backfill migration, and write them from the worker and manual ingest.
-- [ ] Record `rejectedJudge`, `persistedWeak`, `rejectionsByCode`, and `adapterTypes` in `pipeline_runs.stats`, and show them in the runs table.
-- [ ] Implement `GET /api/hunts/:huntId/ops/seen-listings` and the evaluated listings table with field-level confidence and quotes.
-- [ ] Implement `GET /api/hunts/:huntId/ops/summary`, the overview, and the interactions log.
+- [x] Add `title`, `url`, `extracted_features`, `judge_score`, and `judge_summary` to `seen_listings` with a backfill migration, and write them from the worker and manual ingest.
+- [x] Record `rejectedJudge`, `persistedWeak`, `rejectionsByCode`, and `adapterTypes` in `pipeline_runs.stats`, and show them in the runs table.
+- [x] Implement `GET /api/hunts/:huntId/ops/seen-listings` and the evaluated listings table with field-level confidence and quotes.
+- [x] Implement `GET /api/hunts/:huntId/ops/summary`, the overview, and the interactions log.
 
 **M8 Verification Gate:**
 - Every test in [`11`](./11-hunt-monitoring.md) §6 passes.

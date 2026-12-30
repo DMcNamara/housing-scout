@@ -1,4 +1,18 @@
-export { and, asc, count, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+export {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  or,
+  type SQL,
+  sql,
+} from 'drizzle-orm';
 export * from './client.js';
 export * from './helpers.js';
 export * from './locks.js';

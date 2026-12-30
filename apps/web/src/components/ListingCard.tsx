@@ -12,6 +12,7 @@ import {
   type ListingFeedbackDto,
 } from '@housing-scout/shared';
 import { useEffect, useId, useState } from 'react';
+import { isSafeHttpsUrl } from '../lib/safe-url.js';
 
 export interface ListingCardProps {
   listing: ListingCardDto;
@@ -61,15 +62,6 @@ function confirmed<T>(field: { value: T | null; confidence: ExtractionConfidence
 function sanitizePhoneHref(rawPhone: string): string | null {
   const cleaned = rawPhone.replace(/[^\d+]/g, '');
   return cleaned.length >= 7 ? `tel:${cleaned}` : null;
-}
-
-function isSafeHttpsUrl(rawUrl: string | null): rawUrl is string {
-  if (!rawUrl) return false;
-  try {
-    return new URL(rawUrl).protocol === 'https:';
-  } catch {
-    return false;
-  }
 }
 
 function computeDaysUntil(deadlineYYYYMMDD: string, tz: string): number {

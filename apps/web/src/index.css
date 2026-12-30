@@ -92,6 +92,17 @@ dialog::backdrop {
   z-index: 1;
 }
 
+.ops-table tbody :is(th, td) {
+  border-block-end: 1px solid #d6d3d1;
+}
+
+/* Keeps expanded row content within the visible part of a horizontally scrolled table. */
+.ops-table-details {
+  position: sticky;
+  inset-inline-start: 1rem;
+  inline-size: calc(100cqi - 2rem);
+}
+
 .ops-table tbody th {
   position: sticky;
   inset-inline-start: 0;

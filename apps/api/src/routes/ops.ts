@@ -19,6 +19,7 @@ import {
   validateManualFetchUrl,
 } from '@housing-scout/pipeline';
 import {
+  ADAPTER_TYPES,
   ApiErrorEnvelopeSchema,
   CreateSourceRequestSchema,
   CreateSourceResponseSchema,
@@ -74,7 +75,9 @@ function asNonNegativeNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-function normalizeStats(raw: Record<string, unknown>): PipelineRunStatsDto {
+/** Omits M8 keys a run never recorded, so older runs are not reported as having zero. */
+export function normalizeStats(raw: Record<string, unknown>): PipelineRunStatsDto {
+  const byCode = raw.rejectionsByCode;
   return {
     fetched: asNonNegativeInt(raw.fetched),
     skippedSeen: asNonNegativeInt(raw.skippedSeen),
@@ -83,6 +86,22 @@ function normalizeStats(raw: Record<string, unknown>): PipelineRunStatsDto {
     judged: asNonNegativeInt(raw.judged),
     persistedStrong: asNonNegativeInt(raw.persistedStrong),
     persistedPossible: asNonNegativeInt(raw.persistedPossible),
+    ...(raw.rejectedJudge !== undefined
+      ? { rejectedJudge: asNonNegativeInt(raw.rejectedJudge) }
+      : {}),
+    ...(raw.persistedWeak !== undefined
+      ? { persistedWeak: asNonNegativeInt(raw.persistedWeak) }
+      : {}),
+    ...(byCode && typeof byCode === 'object' && !Array.isArray(byCode)
+      ? {
+          rejectionsByCode: Object.fromEntries(
+            Object.entries(byCode).map(([code, count]) => [code, asNonNegativeInt(count)]),
+          ),
+        }
+      : {}),
+    ...(Array.isArray(raw.adapterTypes)
+      ? { adapterTypes: ADAPTER_TYPES.filter((t) => (raw.adapterTypes as unknown[]).includes(t)) }
+      : {}),
   };
 }
 

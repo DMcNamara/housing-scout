@@ -15,9 +15,13 @@ import type {
   ListingTriageTab,
   ListListingsResponse,
   ListRunsResponse,
+  ListSeenListingsQuery,
+  ListSeenListingsResponse,
   ListSourcesResponse,
   ManualListingRequest,
   ManualListingResponse,
+  OpsSummaryResponse,
+  OpsSummaryWindow,
   PreviewPreferencesRequest,
   PreviewPreferencesResponse,
   TriggerRunRequest,
@@ -288,5 +292,27 @@ export function triggerHuntRun(
 export function listHuntRuns(huntId: string, limit = 25): Promise<ListRunsResponse> {
   return requestJson<ListRunsResponse>(
     `/api/hunts/${encodeURIComponent(huntId)}/runs?limit=${encodeURIComponent(String(limit))}`,
+  );
+}
+
+export function fetchOpsSummary(
+  huntId: string,
+  window: OpsSummaryWindow,
+): Promise<OpsSummaryResponse> {
+  return requestJson<OpsSummaryResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/ops/summary?window=${window}`,
+  );
+}
+
+export function listSeenListings(
+  huntId: string,
+  query: Partial<ListSeenListingsQuery>,
+): Promise<ListSeenListingsResponse> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  return requestJson<ListSeenListingsResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/ops/seen-listings?${params.toString()}`,
   );
 }
