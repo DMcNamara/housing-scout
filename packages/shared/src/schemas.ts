@@ -5,6 +5,8 @@ import {
   AVAILABILITY_TYPES,
   EXTRACTED_LAUNDRY_TYPES,
   EXTRACTION_CONFIDENCES,
+  JUDGE_TIERS,
+  type JudgeTier,
   LAUNDRY_PREFERENCES,
   MEMORY_RULE_CATEGORIES,
   PET_SPECIES,
@@ -161,6 +163,26 @@ export const ExtractedFeaturesSchema = z.object({
   scamOrDuplicateRedFlags: z.array(z.string()),
 });
 export type ExtractedFeatures = z.infer<typeof ExtractedFeaturesSchema>;
+
+export const JudgeEvaluationSchema = z.object({
+  score: z.number().int().min(0).max(100),
+  tier: z.enum(JUDGE_TIERS),
+  plainEnglishSummary: z.string().min(1).max(400),
+  pros: z.array(z.string().min(1).max(200)).min(1).max(5),
+  cons: z.array(z.string().min(1).max(200)).max(5),
+  verifyWithLandlord: z.array(z.string().min(1).max(240)).max(4),
+  shouldPersist: z.boolean(),
+});
+export type JudgeEvaluation = z.infer<typeof JudgeEvaluationSchema>;
+
+/**
+ * Deterministic score-to-tier mapping so Stage 2 `score` and `tier` never disagree.
+ */
+export function scoreToJudgeTier(score: number): JudgeTier {
+  if (score >= 75) return 'strong';
+  if (score >= 50) return 'possible';
+  return 'weak';
+}
 
 export const HealthResponseSchema = z.object({
   status: z.enum(['ok', 'error']),

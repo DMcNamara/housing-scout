@@ -14,7 +14,8 @@
       "!**/node_modules",
       "!**/.vitest",
       "!**/coverage",
-      "!**/*.md"
+      "!**/*.md",
+      "!**/evals/fixtures/**/*.html"
     ]
   },
   "formatter": {

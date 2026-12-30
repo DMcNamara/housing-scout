@@ -74,11 +74,11 @@ flowchart TD
 
 ## M4 — Two-Stage Evaluation Pipeline, Hard Filters & Synthetic Eval Harness
 
-- [ ] Capture `5–10` anonymized real HTML samples from `lihp.org/rentals/` and verify access terms before locking extractor prompts.
-- [ ] Implement Stage 1 Feature Extractor (`LLM_MODEL_FAST` = `gemini-3.5-flash-lite`) with `<listing_payload>` prompt-injection isolation, `unitOfferings[]`, `hasParking`, and verbatim `quote` substring verification before any hard rejection.
-- [ ] Implement pure-TypeScript 8-rule Deterministic Hard Filter Gate (low/unknown/unverified-quote pass-through, local deadline cutoff with confidence check, per-offering rent buffer + voucher skip, per-offering `minBedrooms`, unambiguous `ageTier` brackets, per-offering FY 2026 HUD dollar caps with monotonic safe-bound fallback + voucher min-income exemption, Fair Housing `isServiceOrEsa`, explicit `stepFreeEntranceRequired`/`parkingRequired`/`adaBathroomRequired`, and state/county/municipality `OUT_OF_JURISDICTION`).
-- [ ] Implement Stage 2 Agent Judge (`gemini-helium`) with deterministic score-to-tier mapping (`strong >= 75`, `possible 50..74`, `weak < 50`), `<= 400`-char plain-English summary check, and `LLM_MONTHLY_BUDGET_USD` circuit-breaker check.
-- [ ] Build synthetic evaluation suite in `packages/pipeline/evals/` (`15–20` anonymized HTML fixtures & prompt-injection payloads) wired to `pnpm test:evals`.
+- [x] Capture `5–10` anonymized real HTML samples from `lihp.org/rentals/` and verify access terms before locking extractor prompts.
+- [x] Implement Stage 1 Feature Extractor (`LLM_MODEL_FAST` = `gemini-3.5-flash-lite`) with `<listing_payload>` prompt-injection isolation, `unitOfferings[]`, `hasParking`, and verbatim `quote` substring verification before any hard rejection.
+- [x] Implement pure-TypeScript 8-rule Deterministic Hard Filter Gate (low/unknown/unverified-quote pass-through, local deadline cutoff with confidence check, per-offering rent buffer + voucher skip, per-offering `minBedrooms`, unambiguous `ageTier` brackets, per-offering FY 2026 HUD dollar caps with monotonic safe-bound fallback + voucher min-income exemption, Fair Housing `isServiceOrEsa`, explicit `stepFreeEntranceRequired`/`parkingRequired`/`adaBathroomRequired`, and state/county/municipality `OUT_OF_JURISDICTION`).
+- [x] Implement Stage 2 Agent Judge (`gemini-helium`) with deterministic score-to-tier mapping (`strong >= 75`, `possible 50..74`, `weak < 50`), `<= 400`-char plain-English summary check, and `LLM_MONTHLY_BUDGET_USD` circuit-breaker check.
+- [x] Build synthetic evaluation suite in `packages/pipeline/evals/` (`15–20` anonymized HTML fixtures & prompt-injection payloads) wired to `pnpm test:evals`.
 
 **M4 Verification Gate:**
 - `100%` pass rate on deterministic Hard Filter unit test matrix (**`0` false hard-filter rejections** on eligible gold fixtures, multi-unit tables, FY 2026 HUD limits, and 11:59 PM EST deadline edge cases).

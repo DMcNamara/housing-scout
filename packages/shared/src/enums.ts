@@ -36,6 +36,18 @@ export type SeenDisposition = (typeof SEEN_DISPOSITIONS)[number];
 export const JUDGE_TIERS = ['strong', 'possible', 'weak'] as const;
 export type JudgeTier = (typeof JUDGE_TIERS)[number];
 
+export const HARD_FILTER_RULE_CODES = [
+  'CLOSED_OR_PAST_DEADLINE',
+  'OVER_MAX_RENT',
+  'TOO_FEW_BEDROOMS',
+  'INELIGIBLE_AGE_RESTRICTION',
+  'INELIGIBLE_INCOME_OR_AMI',
+  'PETS_PROHIBITED',
+  'INACCESSIBLE_OR_MISSING_REQUIRED_FEATURE',
+  'OUT_OF_JURISDICTION',
+] as const;
+export type HardFilterRuleCode = (typeof HARD_FILTER_RULE_CODES)[number];
+
 export const APPLICATION_STATUSES = [
   'new',
   'interested',
