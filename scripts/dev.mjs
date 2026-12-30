@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import readline from 'node:readline';
 
 const initialBuild = spawnSync(
@@ -28,7 +29,9 @@ console.log('  API:       http://localhost:3000\n');
 const apiNodeArgs = [
   '--watch-preserve-output',
   '--watch-path=apps/api/dist',
-  '--env-file-if-exists=.env',
+  ...(existsSync('.env') ? ['--watch-path=.env'] : []),
+  '--import',
+  './scripts/load-env.mjs',
   '--import',
   './apps/api/dist/instrument.js',
   './apps/api/dist/server.js',
