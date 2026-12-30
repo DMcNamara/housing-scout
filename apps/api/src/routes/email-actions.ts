@@ -104,6 +104,16 @@ export function registerEmailActionRoutes(
       },
     );
 
+    // RFC 8058 one-click unsubscribe may arrive as multipart/form-data. The signed token is
+    // in the URL, so the body is discarded.
+    scope.addContentTypeParser(
+      'multipart/form-data',
+      { parseAs: 'string', bodyLimit: 32_768 },
+      (_req, _body, done) => {
+        done(null, {});
+      },
+    );
+
     // -----------------------------------------------------------------------
     // GET /api/email-actions/vote — STRICTLY ZERO DB WRITES
     // -----------------------------------------------------------------------
@@ -135,6 +145,7 @@ export function registerEmailActionRoutes(
           title: listings.title,
           municipality: listings.municipality,
           state: listings.state,
+          applicationStatus: listings.applicationStatus,
         })
         .from(listings)
         .innerJoin(houseHunts, eq(listings.huntId, houseHunts.id))
@@ -160,6 +171,7 @@ export function registerEmailActionRoutes(
           huntName: row.huntName,
           listingTitle: row.title,
           location,
+          currentStatus: row.applicationStatus,
           feedUrl: `${baseUrl}/hunts/${huntId}`,
         }),
       );
@@ -198,31 +210,29 @@ export function registerEmailActionRoutes(
         return sendHtml(reply, 403, renderPermissionDeniedPage(loginUrl));
       }
 
-      const [listingRow] = await db
-        .select({
-          id: listings.id,
-          title: listings.title,
-          applicationStatus: listings.applicationStatus,
-        })
-        .from(listings)
-        .where(and(eq(listings.id, listingId), eq(listings.huntId, huntId)))
-        .limit(1);
+      const listingRow = await db.transaction(async (tx) => {
+        // Lock the row so a concurrent status change (e.g. 'applied') is never overwritten.
+        const [current] = await tx
+          .select({
+            title: listings.title,
+            applicationStatus: listings.applicationStatus,
+          })
+          .from(listings)
+          .where(and(eq(listings.id, listingId), eq(listings.huntId, huntId)))
+          .limit(1)
+          .for('update');
+        if (!current) return null;
 
-      if (!listingRow) {
-        return sendHtml(
-          reply,
-          404,
-          renderNotFoundPage('This listing is no longer available in this search.', loginUrl),
-        );
-      }
+        // Email links stay valid for 7 days, so a late vote must not revive a listing that is gone.
+        const nextStatus =
+          current.applicationStatus === 'unavailable'
+            ? current.applicationStatus
+            : resolveNextStatusFromFeedback({
+                currentStatus: current.applicationStatus,
+                rating,
+                reportFlag: null,
+              });
 
-      const nextStatus = resolveNextStatusFromFeedback({
-        currentStatus: listingRow.applicationStatus,
-        rating,
-        reportFlag: null,
-      });
-
-      await db.transaction(async (tx) => {
         await tx.insert(listingFeedback).values({
           huntId,
           listingId,
@@ -240,7 +250,17 @@ export function registerEmailActionRoutes(
             updatedAt: now,
           })
           .where(and(eq(listings.id, listingId), eq(listings.huntId, huntId)));
+
+        return { title: current.title, isUnavailable: nextStatus === 'unavailable' };
       });
+
+      if (!listingRow) {
+        return sendHtml(
+          reply,
+          404,
+          renderNotFoundPage('This listing is no longer available in this search.', loginUrl),
+        );
+      }
 
       return sendHtml(
         reply,
@@ -248,6 +268,7 @@ export function registerEmailActionRoutes(
         renderVoteReceiptPage({
           rating,
           listingTitle: listingRow.title,
+          isUnavailable: listingRow.isUnavailable,
           commentText,
           feedUrl: `${baseUrl}/hunts/${huntId}`,
         }),

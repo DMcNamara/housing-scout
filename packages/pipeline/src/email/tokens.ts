@@ -38,12 +38,12 @@ export type EmailActionTokenVerifyResult<T> =
  * In production, throws if missing or shorter than 32 characters.
  */
 export function resolveEmailActionSecret(override?: string): string {
-  const candidate = (
-    override ??
-    process.env.EMAIL_ACTION_SECRET ??
-    process.env.BETTER_AUTH_SECRET ??
-    ''
-  ).trim();
+  // `||` (not `??`) so a blank `EMAIL_ACTION_SECRET=` line still falls through.
+  const candidate =
+    override?.trim() ||
+    process.env.EMAIL_ACTION_SECRET?.trim() ||
+    process.env.BETTER_AUTH_SECRET?.trim() ||
+    '';
 
   if (candidate.length > 0) {
     if (process.env.NODE_ENV === 'production' && candidate.length < 32) {

@@ -13,7 +13,15 @@ import {
   users,
   withHuntAdvisoryLock,
 } from '@housing-scout/db';
-import { getDigestWindowStartDate, isDigestDue, type JudgeTier } from '@housing-scout/shared';
+import {
+  type ExtractedFeatures,
+  getDigestWindowStartDate,
+  getLocalDateString,
+  isDeadlinePassed,
+  isDigestDue,
+  isValidCalendarDate,
+  type JudgeTier,
+} from '@housing-scout/shared';
 import { type DigestListingItem, renderDailyDigestEmail } from '../email/daily-digest-email.js';
 import type { EmailSender } from '../email/sender.js';
 import {
@@ -88,6 +96,36 @@ function formatLocalDateLabel(instant: Date, timezone: string): string {
     day: 'numeric',
     year: 'numeric',
   }).format(instant);
+}
+
+/** Returns `true` once a listing's confirmed application deadline has passed in the hunt timezone. */
+export function hasPassedDeadline(
+  listing: { applicationDeadline: Date | null; extractedFeatures: ExtractedFeatures },
+  timezone: string,
+  now: Date,
+): boolean {
+  const extracted = listing.extractedFeatures.availability.applicationDeadline;
+  const isConfirmed = extracted.confidence === 'high' || extracted.confidence === 'medium';
+  const deadline = listing.applicationDeadline
+    ? getLocalDateString(listing.applicationDeadline, timezone)
+    : isConfirmed
+      ? extracted.value
+      : null;
+  return (
+    deadline !== null && isValidCalendarDate(deadline) && isDeadlinePassed(deadline, timezone, now)
+  );
+}
+
+const EMAIL_ADDRESS_RE = /[^\s<>"'(),:;]+@[^\s<>"'(),:;]+/g;
+
+/** Copies a send error without recipient addresses, which mail servers often echo back. */
+function redactSendError(err: unknown): Error {
+  const redact = (value: string) => value.replace(EMAIL_ADDRESS_RE, '[email]');
+  const source = err instanceof Error ? err : new Error(String(err));
+  const safe = new Error(redact(source.message));
+  safe.name = source.name;
+  if (source.stack) safe.stack = redact(source.stack);
+  return safe;
 }
 
 export interface DigestRecipientError {
@@ -197,7 +235,9 @@ export async function sendHuntDailyDigest(
       )
       .orderBy(desc(listings.judgeScore), desc(listings.id));
 
-    const selection = selectDigestListings(candidateRows);
+    const selection = selectDigestListings(
+      candidateRows.filter((row) => !hasPassedDeadline(row, hunt.timezone, now)),
+    );
     if (selection.selected.length === 0) {
       return { huntId, status: 'skipped_no_listings', windowStartLocalDate };
     }
@@ -320,15 +360,15 @@ export async function sendHuntDailyDigest(
             'List-Unsubscribe': `<${unsubscribeUrl}>`,
             'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
           },
+          // A retry after a crash before the sent-state update below must not re-deliver.
+          idempotencyKey: `daily-digest/${hunt.id}/${recipient.userId}/${windowStartLocalDate}`,
         });
         recipientsSent += 1;
       } catch (err) {
         recipientsFailed += 1;
-        errors.push({
-          userId: recipient.userId,
-          message: err instanceof Error ? err.message : String(err),
-        });
-        onError?.(err, { huntId: hunt.id, userId: recipient.userId });
+        const safeError = redactSendError(err);
+        errors.push({ userId: recipient.userId, message: safeError.message });
+        onError?.(safeError, { huntId: hunt.id, userId: recipient.userId });
       }
     }
 

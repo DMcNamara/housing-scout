@@ -106,6 +106,7 @@ jobs:
           docker run -d --name ci-api --network ci-net \
             -p 3000:3000 \
             -e DATABASE_URL=postgres://housing:housing@ci-pg:5432/housing_scout_test \
+            -e BETTER_AUTH_SECRET=ci-smoke-test-only-secret-32-chars-min \
             housing-scout-api:ci
 
           HEALTH=""

@@ -1,4 +1,4 @@
-import type { FeedbackRating } from '@housing-scout/shared';
+import type { ApplicationStatus, FeedbackRating } from '@housing-scout/shared';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -73,6 +73,16 @@ export const RATING_META: Record<
     text: '#111827',
     buttonBg: '#374151',
   },
+};
+
+const STATUS_LABELS: Record<ApplicationStatus, string> = {
+  new: 'New',
+  reviewing: 'Reviewing',
+  interested: 'Interested',
+  applied: 'Applied',
+  waitlisted: 'Waitlisted',
+  passed: 'Passed',
+  unavailable: 'No longer available',
 };
 
 function PageShell({ title, children }: { title: string; children: ReactNode }) {
@@ -172,6 +182,7 @@ export function renderVoteConfirmPage(params: {
   huntName: string;
   listingTitle: string;
   location: string;
+  currentStatus: ApplicationStatus;
   feedUrl: string;
 }): string {
   const meta = RATING_META[params.rating];
@@ -182,8 +193,15 @@ export function renderVoteConfirmPage(params: {
         <p className="meta-hunt">{params.huntName}</p>
         <p className="meta-title">{params.listingTitle}</p>
         {params.location ? <p>{params.location}</p> : null}
+        <p>{`Current status: ${STATUS_LABELS[params.currentStatus]}`}</p>
         <RatingBadge rating={params.rating} prefix="Your choice" />
       </div>
+      {params.currentStatus === 'unavailable' ? (
+        <p>
+          <strong>This home was marked as no longer available.</strong> You can still save your
+          rating, but the home will stay marked as unavailable.
+        </p>
+      ) : null}
       <p>
         Nothing has been saved yet. Click <strong>Confirm Rating</strong> below to save your vote.
       </p>
@@ -214,6 +232,7 @@ export function renderVoteConfirmPage(params: {
 export function renderVoteReceiptPage(params: {
   rating: FeedbackRating;
   listingTitle: string;
+  isUnavailable: boolean;
   commentText: string | null;
   feedUrl: string;
 }): string {
@@ -229,6 +248,7 @@ export function renderVoteReceiptPage(params: {
           </p>
         ) : null}
       </div>
+      {params.isUnavailable ? <p>This home is still marked as no longer available.</p> : null}
       <p>You can close this tab now, or open Housing Scout to see all your matches.</p>
       <a className="btn" href={params.feedUrl}>
         Open Housing Scout

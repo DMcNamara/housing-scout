@@ -202,6 +202,20 @@ export async function runWorker(
   return summary;
 }
 
+/**
+ * Resolves the public base URL for digest links (`WEB_APP_URL` -> `BETTER_AUTH_URL`).
+ * In production, throws unless it is an `https:` URL so digests never ship dead localhost links.
+ */
+export function resolveAppBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const candidate = env.WEB_APP_URL?.trim() || env.BETTER_AUTH_URL?.trim() || '';
+  if (env.NODE_ENV === 'production' && !candidate.startsWith('https://')) {
+    throw new Error(
+      'WEB_APP_URL (or BETTER_AUTH_URL) must be an https:// URL to send digests in production.',
+    );
+  }
+  return candidate || 'http://localhost:3000';
+}
+
 export interface RunDigestWorkerOptions {
   huntId?: string;
   emailSender: EmailSender;
