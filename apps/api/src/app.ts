@@ -3,7 +3,11 @@ import path from 'node:path';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import type { Database } from '@housing-scout/db';
-import type { SynthesizePreferencesFn } from '@housing-scout/pipeline';
+import type {
+  evaluateCandidate as defaultEvaluateCandidate,
+  fetchSafeListingUrl as defaultFetchSafeListingUrl,
+  SynthesizePreferencesFn,
+} from '@housing-scout/pipeline';
 import { HealthResponseSchema } from '@housing-scout/shared';
 import * as Sentry from '@sentry/node';
 import { fromNodeHeaders } from 'better-auth/node';
@@ -19,6 +23,7 @@ import type { EmailSender } from './email/sender.js';
 import { sendApiError } from './http/errors.js';
 import { createRequireAuth } from './middleware/auth.js';
 import { registerHuntRoutes } from './routes/hunts.js';
+import { registerListingRoutes } from './routes/listings.js';
 import { registerMemberRoutes } from './routes/members.js';
 import { redactTokenFromUrl } from './telemetry/scrub.js';
 
@@ -28,6 +33,8 @@ export interface BuildAppOptions {
   db?: Database;
   emailSender?: EmailSender;
   synthesizePreferences?: SynthesizePreferencesFn;
+  evaluateCandidate?: typeof defaultEvaluateCandidate;
+  fetchListingUrl?: typeof defaultFetchSafeListingUrl;
   appBaseUrl?: string;
   staticDistDir?: string;
   logger?: boolean;
@@ -171,6 +178,12 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         db: options.db,
         requireAuth,
         synthesizePreferences: options.synthesizePreferences,
+      });
+      registerListingRoutes(app, {
+        db: options.db,
+        requireAuth,
+        evaluateCandidate: options.evaluateCandidate,
+        fetchListingUrl: options.fetchListingUrl,
       });
       registerMemberRoutes(app, {
         db: options.db,

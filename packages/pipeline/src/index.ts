@@ -2,6 +2,7 @@ export const PIPELINE_PACKAGE_VERSION = '0.1.0';
 export * from './llm/client.js';
 export * from './llm/config.js';
 export * from './llm/synthesize-preferences.js';
+export * from './net/ssrf-fetch.js';
 export * from './stages/budget.js';
 export * from './stages/evaluate-candidate.js';
 export * from './stages/hard-filter.js';

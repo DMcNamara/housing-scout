@@ -253,6 +253,31 @@ export function isDigestDue(params: IsDigestDueParams): boolean {
 }
 
 /**
+ * Converts a `YYYY-MM-DD` lottery/waitlist deadline into the UTC `Date` corresponding to
+ * `23:59:59` local wall-clock time in `tz` (using `Temporal` with `Intl` fallback).
+ */
+export function localDeadlineToUtcDate(deadlineDateYYYYMMDD: string, tz: string): Date {
+  const { year, month, day } = parsePlainDate(deadlineDateYYYYMMDD);
+  if (!isValidIanaTimezone(tz)) {
+    throw new Error(`Invalid IANA timezone: ${tz}`);
+  }
+  const temporal = (globalThis as { Temporal?: typeof Temporal }).Temporal;
+  if (temporal) {
+    const zoned = temporal.PlainDateTime.from({
+      year,
+      month,
+      day,
+      hour: 23,
+      minute: 59,
+      second: 59,
+      millisecond: 0,
+    }).toZonedDateTime(tz, { disambiguation: 'later' });
+    return new Date(zoned.epochMilliseconds);
+  }
+  return new Date(resolveLocalInstantMsFallback(year, month, day, 23, 59, tz) + 59_000);
+}
+
+/**
  * Formats a `YYYY-MM-DD` lottery/waitlist deadline for senior-readable display
  * strictly in `tz` with timezone abbreviation (e.g., `Friday, Jan 15, 2027 — Apply by 11:59 PM EST`).
  */

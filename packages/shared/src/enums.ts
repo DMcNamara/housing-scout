@@ -59,6 +59,14 @@ export const APPLICATION_STATUSES = [
 ] as const;
 export type ApplicationStatus = (typeof APPLICATION_STATUSES)[number];
 
+export const LISTING_TRIAGE_TABS = [
+  'needs_review',
+  'interested',
+  'applied_waitlisted',
+  'passed',
+] as const;
+export type ListingTriageTab = (typeof LISTING_TRIAGE_TABS)[number];
+
 export const FEEDBACK_RATINGS = ['interested', 'maybe', 'not_a_fit'] as const;
 export type FeedbackRating = (typeof FEEDBACK_RATINGS)[number];
 
