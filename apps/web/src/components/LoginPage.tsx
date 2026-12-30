@@ -30,7 +30,7 @@ export function LoginPage({ errorCode, onGoogleSignIn }: LoginPageProps) {
       } else {
         await authClient.signIn.social({
           provider: 'google',
-          callbackURL: '/',
+          callbackURL: typeof window !== 'undefined' ? `${window.location.origin}/` : '/',
         });
       }
     } catch {

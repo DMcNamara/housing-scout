@@ -98,6 +98,7 @@ export interface CreateAuthOptions {
   db: Database;
   baseURL: string;
   secret: string;
+  trustedOrigins?: string[];
   googleClientId?: string;
   googleClientSecret?: string;
   bootstrapAdminEmails?: ReadonlySet<string>;
@@ -108,10 +109,16 @@ export function createAuth(options: CreateAuthOptions) {
     options.bootstrapAdminEmails ?? parseBootstrapAdminEmails(process.env.BOOTSTRAP_ADMIN_EMAILS);
   const googleClientId = options.googleClientId ?? process.env.GOOGLE_CLIENT_ID ?? '';
   const googleClientSecret = options.googleClientSecret ?? process.env.GOOGLE_CLIENT_SECRET ?? '';
+  const trustedOrigins =
+    options.trustedOrigins ??
+    (process.env.NODE_ENV !== 'production'
+      ? ['http://localhost:5173', 'http://127.0.0.1:5173']
+      : []);
 
   return betterAuth({
     baseURL: options.baseURL,
     secret: options.secret,
+    trustedOrigins,
     database: drizzleAdapter(options.db, {
       provider: 'pg',
       usePlural: true,
