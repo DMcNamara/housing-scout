@@ -244,6 +244,19 @@ describe('model output bounds are applied after generation', () => {
     expect(evaluation.cons).toHaveLength(5);
     expect(evaluation.cons.every((con) => con.length <= 200)).toBe(true);
   });
+
+  it('falls back cleanly for whitespace-only summary and non-finite score', async () => {
+    const output = {
+      ...judgeOutput,
+      score: Number.NaN,
+      plainEnglishSummary: '   ',
+    };
+    const { evaluation } = await judgeListing(judgeInput(), { runner: runnerReturning(output) });
+    expect(evaluation.score).toBe(0);
+    expect(evaluation.tier).toBe('weak');
+    expect(evaluation.shouldPersist).toBe(false);
+    expect(evaluation.plainEnglishSummary.length).toBeGreaterThan(0);
+  });
 });
 
 /** @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost */
@@ -293,12 +306,50 @@ describe('hard filter: impossible dates and unknown areas', () => {
     expect(result.mandatoryVerifyQuestions.join()).toMatch(/income limit/);
   });
 
+  it('never rejects unknown-area listings via estimatedHouseholdAmiPercent fallback', () => {
+    const withAmi = makeCriteria();
+    withAmi.eligibility.estimatedHouseholdAmiPercent = 80;
+    const resultWithIncome = run({ criteria: withAmi });
+    expect(resultWithIncome.passed).toBe(true);
+    expect(resultWithIncome.eligibilityCheckSummary).toMatch(
+      /^verify: listing location is unknown/,
+    );
+
+    const withoutIncome = makeCriteria();
+    withoutIncome.eligibility.annualGrossIncomeUsd = undefined;
+    withoutIncome.eligibility.estimatedHouseholdAmiPercent = 80;
+    const resultWithoutIncome = run({ criteria: withoutIncome });
+    expect(resultWithoutIncome.passed).toBe(true);
+    expect(resultWithoutIncome.eligibilityCheckSummary).toMatch(
+      /^verify: listing location is unknown/,
+    );
+  });
+
+  it('distinguishes a known unseeded area from an unknown area', () => {
+    const result = run({
+      location: { state: 'NY', municipality: 'Albany' },
+      hudLimits: { section8: null, mtspLihtc: null },
+    });
+    expect(result.passed).toBe(true);
+    expect(result.eligibilityCheckSummary).toMatch(/^verify: local HUD income limits/);
+    expect(result.mandatoryVerifyQuestions).toContain(
+      'What is the maximum household income limit for my household size?',
+    );
+    expect(result.mandatoryVerifyQuestions.join()).not.toMatch(/Which town and county/);
+  });
+
   it.each([
     ['NY', 'nyc', { municipality: 'Astoria' }, true],
     ['NY', 'New York City', { countyOrBorough: 'Queens' }, true],
     ['NY', 'Long Island', { municipality: 'Mineola' }, true],
     ['NY', 'Queens', { municipality: 'New York' }, true],
     ['MA', 'Greater Boston', { municipality: 'Lowell' }, true],
+    ['MA', 'Greater Boston', { municipality: 'Cambridge' }, true],
+    ['MA', 'Greater Boston', { municipality: 'Boston' }, true],
+    ['MA', 'Middlesex', { municipality: 'Lowell' }, true],
+    ['MA', 'Middlesex', { municipality: 'Cambridge' }, true],
+    ['MA', 'Cambridge', { municipality: 'Cambridge' }, true],
+    ['MA', 'Cambridge', { municipality: 'Lowell' }, false],
     ['NY', 'Long Island', { municipality: 'Astoria' }, false],
     ['NY', 'nyc', { municipality: 'Mineola' }, false],
     ['MA', 'Boston', { municipality: 'Cambridge' }, false],
@@ -322,6 +373,15 @@ describe('detectListingLocation', () => {
     ['Unlisted Hamlet, NY 11579', { state: 'NY', countyOrBorough: 'Nassau' }],
     ['12 Oak St, Lowell, MA 01852', { state: 'MA', municipality: 'Lowell' }],
     ['Homes in Mineola, NY and Westbury, NY', { state: 'NY', countyOrBorough: 'Nassau' }],
+    [
+      '1BR in Astoria, NY 11102 — 15 minutes to Manhattan',
+      { state: 'NY', municipality: 'Astoria' },
+    ],
+    ['123 Kings Rd, Mineola, NY 11501', { state: 'NY', municipality: 'Mineola' }],
+    [
+      '12 Oak St, Cambridge, MA 02139 — Red Line to Boston',
+      { state: 'MA', municipality: 'Cambridge' },
+    ],
   ])('%s', (text, expected) => {
     expect(detectListingLocation(text)).toEqual(expected);
   });

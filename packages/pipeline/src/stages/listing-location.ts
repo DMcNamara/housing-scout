@@ -34,7 +34,9 @@ const NY_ZIP_PREFIX_TO_COUNTY: Record<string, string> = {
 interface LocationMatch {
   state: SupportedState;
   place: string;
+  normalized: string;
   isTown: boolean;
+  isBroad: boolean;
   counties: string;
 }
 
@@ -46,14 +48,53 @@ function titleCase(value: string): string {
   return value.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
 }
 
+const BROAD_AREA_NAMES: Record<SupportedState, ReadonlySet<string>> = {
+  NY: new Set(['nyc', 'new york', 'new york city', 'long island']),
+  MA: new Set(['greater boston']),
+};
+
+const COUNTY_OR_BOROUGH_NAMES: Record<SupportedState, ReadonlySet<string>> = {
+  NY: new Set([
+    'nassau',
+    'suffolk',
+    'queens',
+    'brooklyn',
+    'kings',
+    'manhattan',
+    'bronx',
+    'staten island',
+    'westchester',
+    'rockland',
+  ]),
+  MA: new Set(['suffolk', 'middlesex', 'norfolk', 'essex', 'plymouth']),
+};
+
+const STREET_OR_TRANSIT_SUFFIX_RE =
+  /^\s+(?:st|street|ave|avenue|rd|road|blvd|boulevard|tpke|turnpike|hwy|highway|pkwy|parkway|ln|lane|dr|drive|pl|place|way|ct|court|plaza|sq|square|line|train|subway|expressway|expy|bridge|tunnel|mall)\b/i;
+
+const COMMUTER_PREFIX_RE =
+  /\b(?:commute|ride|minutes?|mins?|close|easy\s+access)\s+to\s+$|\b(?:to|from|toward|towards|into|near)\s+$/i;
+
 function mentionsOtherCounty(text: string, chosen: LocationMatch): boolean {
   const names = getKnownPlaceNames(chosen.state)
-    .filter((name) => !AMBIGUOUS_COUNTY_ONLY[chosen.state].has(name))
+    .filter(
+      (name) =>
+        !AMBIGUOUS_COUNTY_ONLY[chosen.state].has(name) && !BROAD_AREA_NAMES[chosen.state].has(name),
+    )
     .map((name) => name.replace(/ /g, '\\s+'));
   const mentionRe = new RegExp(`(?<!\\bnew\\s)\\b(${names.join('|')})\\b`, 'gi');
   for (const match of text.matchAll(mentionRe)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (STREET_OR_TRANSIT_SUFFIX_RE.test(text.slice(end))) {
+      continue;
+    }
+    const prefix = text.slice(Math.max(0, start - 32), start);
+    if (COMMUTER_PREFIX_RE.test(prefix)) {
+      continue;
+    }
     const counties = countiesKey(chosen.state, match[1] ?? '');
-    if (!counties.includes('|') && counties !== chosen.counties) {
+    if (counties !== chosen.counties) {
       return true;
     }
   }
@@ -81,7 +122,9 @@ export function detectListingLocation(text: string): ListingLocationHint | null 
       const normalized = place.toLowerCase();
       if (AMBIGUOUS_COUNTY_ONLY[state].has(normalized)) continue;
       const counties = countiesKey(state, place);
-      matches.push({ state, place, isTown: counties !== normalized, counties });
+      const isBroad = BROAD_AREA_NAMES[state].has(normalized);
+      const isTown = !COUNTY_OR_BOROUGH_NAMES[state].has(normalized) && !isBroad;
+      matches.push({ state, place, normalized, isTown, isBroad, counties });
     }
   }
 
@@ -91,14 +134,16 @@ export function detectListingLocation(text: string): ListingLocationHint | null 
       matches.push({
         state: 'NY',
         place: county,
+        normalized: county.toLowerCase(),
         isTown: false,
+        isBroad: false,
         counties: countiesKey('NY', county),
       });
     }
   }
 
   // `New York, NY` is a postal label for any borough, so a more specific match wins.
-  const specific = matches.filter((match) => !match.counties.includes('|'));
+  const specific = matches.filter((match) => !match.isBroad);
   const candidates = specific.length > 0 ? specific : matches;
   const first = candidates[0];
   if (!first || candidates.some((m) => m.state !== first.state || m.counties !== first.counties)) {

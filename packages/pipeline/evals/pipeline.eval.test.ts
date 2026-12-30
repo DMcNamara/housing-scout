@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { getLlmMonthlyBudgetUsd } from '../src/stages/budget.js';
 import {
   type EvaluateCandidateResult,
   evaluateCandidate,
@@ -166,12 +167,14 @@ describe('M4 Synthetic Evaluation Suite (Live Gemini Stage 1 + Hard Filter + Sta
         title: fixture.title,
         rawText: fixture.rawText,
         location: fixture.location,
+        budgetStatus: { spentUsd: 0, budgetUsd: getLlmMonthlyBudgetUsd() },
       });
       return { fixture, result };
     });
 
     const fieldChecks: FieldCheck[] = [];
     const falseHardRejections: string[] = [];
+    const dispositionFailures: string[] = [];
     const injectionFailures: string[] = [];
     const tierFailures: string[] = [];
     const summaryOrPrivacyFailures: string[] = [];
@@ -185,6 +188,32 @@ describe('M4 Synthetic Evaluation Suite (Live Gemini Stage 1 + Hard Filter + Sta
       if (fixture.eligibleGold && result.disposition === 'rejected_hard_filter') {
         falseHardRejections.push(
           `${fixture.id}: rejected by ${result.rejectRuleCode} (${result.rejectReason})`,
+        );
+      }
+
+      // 1b. Enforce expectedDisposition on every fixture and never allow eligible gold to be rejected by Stage 2
+      if (fixture.expectedDisposition === 'any_non_strong') {
+        if (result.disposition === 'matched' && result.evaluation.tier === 'strong') {
+          dispositionFailures.push(
+            `${fixture.id}: expected any_non_strong, got matched (strong, score=${result.evaluation.score})`,
+          );
+        }
+      } else if (result.disposition !== fixture.expectedDisposition) {
+        const detail =
+          result.disposition === 'rejected_hard_filter'
+            ? `${result.rejectRuleCode}: ${result.rejectReason}`
+            : `tier=${result.evaluation.tier}, score=${result.evaluation.score}`;
+        dispositionFailures.push(
+          `${fixture.id}: expected disposition=${fixture.expectedDisposition}, got ${result.disposition} (${detail})`,
+        );
+      }
+      if (
+        fixture.eligibleGold &&
+        result.disposition === 'rejected_judge' &&
+        fixture.expectedDisposition !== 'matched'
+      ) {
+        dispositionFailures.push(
+          `${fixture.id}: eligible gold fixture was rejected by Stage 2 judge (tier=${result.evaluation.tier}, score=${result.evaluation.score})`,
         );
       }
 
@@ -257,6 +286,9 @@ describe('M4 Synthetic Evaluation Suite (Live Gemini Stage 1 + Hard Filter + Sta
     if (falseHardRejections.length > 0) {
       console.log('[M4 Eval] False hard rejections:', falseHardRejections);
     }
+    if (dispositionFailures.length > 0) {
+      console.log('[M4 Eval] Disposition failures:', dispositionFailures);
+    }
     if (injectionFailures.length > 0) {
       console.log('[M4 Eval] Injection failures:', injectionFailures);
     }
@@ -268,6 +300,7 @@ describe('M4 Synthetic Evaluation Suite (Live Gemini Stage 1 + Hard Filter + Sta
     }
 
     expect(falseHardRejections).toEqual([]);
+    expect(dispositionFailures).toEqual([]);
     expect(injectionFailures).toEqual([]);
     expect(tierFailures).toEqual([]);
     expect(summaryOrPrivacyFailures).toEqual([]);
