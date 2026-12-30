@@ -21,6 +21,7 @@ import {
   isValidLocalTimeHHMM,
   JUDGE_TIERS,
   LocalTimeHHMMSchema,
+  localDeadlineToUtcDate,
   MAX_MEMORY_RULES,
   PIPELINE_TRIGGERS,
   SEEN_DISPOSITIONS,
@@ -624,6 +625,17 @@ describe.each([
         '2027-01-19',
         '2027-01-20',
       ]);
+    });
+  });
+
+  it('converts local deadlines to exact UTC 23:59:59 instants across EST and EDT', () => {
+    run(() => {
+      expect(localDeadlineToUtcDate('2027-01-15', 'America/New_York').toISOString()).toBe(
+        '2027-01-16T04:59:59.000Z',
+      );
+      expect(localDeadlineToUtcDate('2027-07-15', 'America/New_York').toISOString()).toBe(
+        '2027-07-16T03:59:59.000Z',
+      );
     });
   });
 

@@ -3,16 +3,25 @@ import type {
   AddMemberResponse,
   ApiErrorEnvelope,
   CreateHuntRequest,
+  CreateListingFeedbackRequest,
+  CreateListingFeedbackResponse,
   DeleteMemberResponse,
   HealthResponse,
   HuntDetailResponse,
+  JudgeTier,
   ListHuntsResponse,
+  ListingTriageTab,
+  ListListingsResponse,
+  ManualListingRequest,
+  ManualListingResponse,
   PreviewPreferencesRequest,
   PreviewPreferencesResponse,
   UpdateHuntCriteriaRequest,
   UpdateHuntCriteriaResponse,
   UpdateHuntPreferencesRequest,
   UpdateHuntPreferencesResponse,
+  UpdateListingStatusRequest,
+  UpdateListingStatusResponse,
   UpdateMemberRequest,
   UpdateMemberResponse,
 } from '@housing-scout/shared';
@@ -161,6 +170,71 @@ export function deleteHuntMember(huntId: string, memberId: string): Promise<Dele
     `/api/hunts/${encodeURIComponent(huntId)}/members/${encodeURIComponent(memberId)}`,
     {
       method: 'DELETE',
+    },
+  );
+}
+
+export interface ListHuntListingsParams {
+  tab?: ListingTriageTab;
+  status?: string;
+  tier?: JudgeTier;
+  cursor?: string;
+  limit?: number;
+}
+
+export function listHuntListings(
+  huntId: string,
+  params: ListHuntListingsParams = {},
+): Promise<ListListingsResponse> {
+  const query = new URLSearchParams();
+  if (params.tab) query.set('tab', params.tab);
+  if (params.status) query.set('status', params.status);
+  if (params.tier) query.set('tier', params.tier);
+  if (params.cursor) query.set('cursor', params.cursor);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  const qs = query.toString();
+  return requestJson<ListListingsResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/listings${qs ? `?${qs}` : ''}`,
+  );
+}
+
+export function submitManualListing(
+  huntId: string,
+  body: ManualListingRequest,
+): Promise<ManualListingResponse> {
+  return requestJson<ManualListingResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/listings/manual`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function updateListingStatus(
+  huntId: string,
+  listingId: string,
+  body: UpdateListingStatusRequest,
+): Promise<UpdateListingStatusResponse> {
+  return requestJson<UpdateListingStatusResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/listings/${encodeURIComponent(listingId)}/status`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function submitListingFeedback(
+  huntId: string,
+  listingId: string,
+  body: CreateListingFeedbackRequest,
+): Promise<CreateListingFeedbackResponse> {
+  return requestJson<CreateListingFeedbackResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/listings/${encodeURIComponent(listingId)}/feedback`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
     },
   );
 }

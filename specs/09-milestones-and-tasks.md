@@ -88,9 +88,9 @@ flowchart TD
 
 ## M5 — Manual URL/Paste Ingest & Senior-Accessible Triage Feed
 
-- [ ] Implement SSRF-hardened HTTPS fetcher with connect-time IP pinning (`undici` `Agent` `lookup`) blocking `0.0.0.0/8`, RFC1918, `100.64.0.0/10`, loopback, `169.254.169.254`, and `::ffff:0:0/96` across redirects (`10s` timeout, `2 MB` cap).
-- [ ] Implement `POST /api/hunts/:huntId/listings/manual` (hard-filter rejections returned inline; `forcePersist: true` runs Stage 2), cursor-paginated `GET /api/hunts/:huntId/listings`, `PATCH /api/hunts/:huntId/listings/:listingId/status`, and `POST /api/hunts/:huntId/listings/:listingId/feedback` (saving ratings, comments, and nullable-rating `reportFlag` in `listing_feedback`).
-- [ ] Build senior-accessible mutually exclusive 4-tab Listing Triage Feed (*Needs Review*, *Interested*, *Applied/Waitlisted*, *Passed*) with member vote badges, listing detail cards (deadline banner, `scamOrDuplicateRedFlags` warning banner, `tel:` phone button, `verifyWithLandlord` checklist, OS dictation tip on feedback box), and **Add a Listing** URL/text drawer.
+- [x] Implement SSRF-hardened HTTPS fetcher with connect-time IP pinning (`undici` `Agent` `lookup`) blocking `0.0.0.0/8`, RFC1918, `100.64.0.0/10`, loopback, `169.254.169.254`, and `::ffff:0:0/96` across redirects (`10s` timeout, `2 MB` cap).
+- [x] Implement `POST /api/hunts/:huntId/listings/manual` (hard-filter rejections returned inline; `forcePersist: true` runs Stage 2), cursor-paginated `GET /api/hunts/:huntId/listings`, `PATCH /api/hunts/:huntId/listings/:listingId/status`, and `POST /api/hunts/:huntId/listings/:listingId/feedback` (saving ratings, comments, and nullable-rating `reportFlag` in `listing_feedback`).
+- [x] Build senior-accessible mutually exclusive 4-tab Listing Triage Feed (*Needs Review*, *Interested*, *Applied/Waitlisted*, *Passed*) with member vote badges, listing detail cards (deadline banner, `scamOrDuplicateRedFlags` warning banner, `tel:` phone button, `verifyWithLandlord` checklist, OS dictation tip on feedback box), and **Add a Listing** URL/text drawer.
 
 **M5 Verification Gate:**
 - SSRF unit tests confirm private, loopback, metadata, CGNAT, IPv4-mapped IPv6, DNS-rebinding, and open-redirect URLs are blocked before socket connect.

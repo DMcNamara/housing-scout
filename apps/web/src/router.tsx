@@ -7,6 +7,7 @@ import {
 } from '@tanstack/react-router';
 import { AppShell } from './components/AppShell.js';
 import type { AuthUser } from './lib/api.js';
+import { AddListingPage } from './pages/AddListingPage.js';
 import { HuntOverviewPage } from './pages/HuntOverviewPage.js';
 import { HuntPreferencesPage } from './pages/HuntPreferencesPage.js';
 import { HuntSetupWizardPage } from './pages/HuntSetupWizardPage.js';
@@ -59,6 +60,15 @@ const huntOverviewRoute = createRoute({
   },
 });
 
+const huntAddListingRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/hunts/$huntId/add',
+  component: function AddListingRouteComponent() {
+    const { huntId } = huntAddListingRoute.useParams();
+    return <AddListingPage huntId={huntId} />;
+  },
+});
+
 const huntPreferencesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/hunts/$huntId/preferences',
@@ -73,6 +83,7 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   newHuntRoute,
   huntOverviewRoute,
+  huntAddListingRoute,
   huntPreferencesRoute,
 ]);
 

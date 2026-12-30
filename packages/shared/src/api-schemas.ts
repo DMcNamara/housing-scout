@@ -1,8 +1,22 @@
 import { z } from 'zod';
-import { ADAPTER_TYPES, HUNT_ROLES, INGESTION_LAST_STATUSES, INVITE_ROLES } from './enums.js';
 import {
+  ADAPTER_TYPES,
+  APPLICATION_STATUSES,
+  FEEDBACK_RATINGS,
+  FEEDBACK_REPORT_FLAGS,
+  FEEDBACK_SOURCES,
+  HARD_FILTER_RULE_CODES,
+  HUNT_ROLES,
+  INGESTION_LAST_STATUSES,
+  INVITE_ROLES,
+  JUDGE_TIERS,
+  LISTING_TRIAGE_TABS,
+} from './enums.js';
+import {
+  ExtractedFeaturesSchema,
   HouseHuntMemoryDocSchema,
   IanaTimezoneSchema,
+  JudgeEvaluationSchema,
   LocalTimeHHMMSchema,
   StructuredCriteriaSchema,
 } from './schemas.js';
@@ -226,3 +240,158 @@ export const DeleteMemberResponseSchema = z.object({
   kind: z.enum(['member', 'allowed_email']),
 });
 export type DeleteMemberResponse = z.infer<typeof DeleteMemberResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// M5 — Listing Feed, Manual Ingestion, Status & Feedback
+// ---------------------------------------------------------------------------
+
+export const HuntListingParamsSchema = z.object({
+  huntId: z.string().uuid(),
+  listingId: z.string().uuid(),
+});
+export type HuntListingParams = z.infer<typeof HuntListingParamsSchema>;
+
+export const HardFilterFailureDtoSchema = z.object({
+  ruleCode: z.enum(HARD_FILTER_RULE_CODES),
+  reason: z.string(),
+});
+export type HardFilterFailureDto = z.infer<typeof HardFilterFailureDtoSchema>;
+
+export const ListingFeedbackDtoSchema = z.object({
+  id: z.string().uuid(),
+  userId: z.string().nullable(),
+  userName: z.string(),
+  rating: z.enum(FEEDBACK_RATINGS).nullable(),
+  reportFlag: z.enum(FEEDBACK_REPORT_FLAGS).nullable(),
+  commentText: z.string().nullable(),
+  source: z.enum(FEEDBACK_SOURCES),
+  createdAt: z.string(),
+});
+export type ListingFeedbackDto = z.infer<typeof ListingFeedbackDtoSchema>;
+
+export const ListingCardDtoSchema = z.object({
+  id: z.string().uuid(),
+  huntId: z.string().uuid(),
+  seenListingId: z.string().uuid(),
+  sourceType: z.enum(ADAPTER_TYPES),
+  sourceLabel: z.string(),
+  url: z.string().nullable(),
+  alternateUrls: z.array(z.string()),
+  title: z.string(),
+  address: z.string().nullable(),
+  municipality: z.string().nullable(),
+  state: z.string().nullable(),
+  postalCode: z.string().nullable(),
+  extractedFeatures: ExtractedFeaturesSchema,
+  judgeScore: z.number().int().min(0).max(100),
+  judgeTier: z.enum(JUDGE_TIERS),
+  judgeSummary: z.string(),
+  judgePros: z.array(z.string()),
+  judgeCons: z.array(z.string()),
+  verifyWithLandlord: z.array(z.string()),
+  applicationStatus: z.enum(APPLICATION_STATUSES),
+  applicationDeadline: z.string().nullable(),
+  notifiedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  feedback: z.array(ListingFeedbackDtoSchema),
+});
+export type ListingCardDto = z.infer<typeof ListingCardDtoSchema>;
+
+export const ListingTabCountsSchema = z.object({
+  needsReview: z.number().int().nonnegative(),
+  interested: z.number().int().nonnegative(),
+  appliedWaitlisted: z.number().int().nonnegative(),
+  passed: z.number().int().nonnegative(),
+});
+export type ListingTabCounts = z.infer<typeof ListingTabCountsSchema>;
+
+export const ListListingsQuerySchema = z.object({
+  tab: z.enum(LISTING_TRIAGE_TABS).optional(),
+  status: z.string().optional(),
+  tier: z.enum(JUDGE_TIERS).optional(),
+  cursor: z.string().max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
+export type ListListingsQuery = z.infer<typeof ListListingsQuerySchema>;
+
+export const ListListingsResponseSchema = z.object({
+  listings: z.array(ListingCardDtoSchema),
+  nextCursor: z.string().nullable(),
+  tabCounts: ListingTabCountsSchema,
+});
+export type ListListingsResponse = z.infer<typeof ListListingsResponseSchema>;
+
+export const UpdateListingStatusRequestSchema = z.object({
+  applicationStatus: z.enum(APPLICATION_STATUSES),
+});
+export type UpdateListingStatusRequest = z.infer<typeof UpdateListingStatusRequestSchema>;
+
+export const UpdateListingStatusResponseSchema = z.object({
+  listing: ListingCardDtoSchema,
+  tabCounts: ListingTabCountsSchema,
+});
+export type UpdateListingStatusResponse = z.infer<typeof UpdateListingStatusResponseSchema>;
+
+export const CreateListingFeedbackRequestSchema = z
+  .object({
+    rating: z.enum(FEEDBACK_RATINGS).nullable().optional(),
+    commentText: z.string().trim().max(2000).nullable().optional(),
+    reportFlag: z.enum(FEEDBACK_REPORT_FLAGS).nullable().optional(),
+  })
+  .refine((data) => Boolean(data.rating || data.reportFlag), {
+    error: 'Please choose a rating or a report reason.',
+  });
+export type CreateListingFeedbackRequest = z.infer<typeof CreateListingFeedbackRequestSchema>;
+
+export const CreateListingFeedbackResponseSchema = z.object({
+  feedback: ListingFeedbackDtoSchema,
+  listing: ListingCardDtoSchema,
+  tabCounts: ListingTabCountsSchema,
+});
+export type CreateListingFeedbackResponse = z.infer<typeof CreateListingFeedbackResponseSchema>;
+
+export const ManualListingRequestSchema = z
+  .object({
+    url: z.string().trim().url().max(2048).optional(),
+    rawText: z.string().trim().min(20).max(65_536).optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    forcePersist: z.boolean().default(false),
+  })
+  .refine((data) => Boolean(data.url || data.rawText), {
+    error: 'Please provide either a listing website link or pasted listing text.',
+  });
+export type ManualListingRequest = z.infer<typeof ManualListingRequestSchema>;
+
+export const ManualListingPersistedResponseSchema = z.object({
+  outcome: z.literal('persisted'),
+  listing: ListingCardDtoSchema,
+  hardFilterWarnings: z.array(HardFilterFailureDtoSchema),
+  tabCounts: ListingTabCountsSchema,
+});
+
+export const ManualListingRejectedHardFilterResponseSchema = z.object({
+  outcome: z.literal('rejected_hard_filter'),
+  title: z.string(),
+  url: z.string().nullable(),
+  extractedFeatures: ExtractedFeaturesSchema,
+  rejectRuleCode: z.enum(HARD_FILTER_RULE_CODES),
+  rejectReason: z.string(),
+  failures: z.array(HardFilterFailureDtoSchema),
+});
+
+export const ManualListingRejectedJudgeResponseSchema = z.object({
+  outcome: z.literal('rejected_judge'),
+  title: z.string(),
+  url: z.string().nullable(),
+  extractedFeatures: ExtractedFeaturesSchema,
+  evaluation: JudgeEvaluationSchema,
+  hardFilterWarnings: z.array(HardFilterFailureDtoSchema),
+});
+
+export const ManualListingResponseSchema = z.discriminatedUnion('outcome', [
+  ManualListingPersistedResponseSchema,
+  ManualListingRejectedHardFilterResponseSchema,
+  ManualListingRejectedJudgeResponseSchema,
+]);
+export type ManualListingResponse = z.infer<typeof ManualListingResponseSchema>;
