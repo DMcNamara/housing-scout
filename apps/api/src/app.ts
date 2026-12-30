@@ -23,6 +23,7 @@ import type { AuthInstance } from './auth.js';
 import type { EmailSender } from './email/sender.js';
 import { sendApiError } from './http/errors.js';
 import { createRequireAuth } from './middleware/auth.js';
+import { registerEmailActionRoutes } from './routes/email-actions.js';
 import { registerHuntRoutes } from './routes/hunts.js';
 import { registerListingRoutes } from './routes/listings.js';
 import { registerMemberRoutes } from './routes/members.js';
@@ -39,6 +40,8 @@ export interface BuildAppOptions {
   fetchListingUrl?: typeof defaultFetchSafeListingUrl;
   adapters?: AdapterRegistry;
   appBaseUrl?: string;
+  emailActionSecret?: string;
+  now?: () => Date;
   staticDistDir?: string;
   logger?: boolean;
 }
@@ -127,6 +130,15 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       return reply.code(200).send({ status: 'ok', database: 'up' });
     },
   });
+
+  if (options.db) {
+    registerEmailActionRoutes(app, {
+      db: options.db,
+      emailActionSecret: options.emailActionSecret,
+      appBaseUrl: options.appBaseUrl,
+      now: options.now,
+    });
+  }
 
   if (options.auth) {
     const auth = options.auth;

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkDbHealth, createDb, createPool } from '@housing-scout/db';
+import { resolveEmailActionSecret } from '@housing-scout/pipeline';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
 import { createEmailSender } from './email/sender.js';
@@ -30,6 +31,7 @@ const app = await buildApp({
   auth,
   db,
   emailSender: createEmailSender(),
+  emailActionSecret: resolveEmailActionSecret(),
   appBaseUrl: process.env.WEB_APP_URL ?? BETTER_AUTH_URL,
   staticDistDir: STATIC_DIST_DIR,
   logger: true,
