@@ -1,3 +1,4 @@
+import type { Agent } from 'undici';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createPinnedLookup,
@@ -330,6 +331,33 @@ describe('fetchSafeListingUrl redirects, limits & parsing (specs/04 §4)', () =>
         timeoutMs: 30,
       }),
     ).rejects.toMatchObject({ code: 'TIMEOUT' });
+  });
+
+  it('applies the timeout to DNS lookup as well', async () => {
+    const fetchImpl = vi.fn<FetchLike>();
+    await expect(
+      fetchSafeListingUrl('https://slow-dns.example/', {
+        timeoutMs: 30,
+        resolveHost: () => new Promise(() => undefined),
+        fetchImpl,
+      }),
+    ).rejects.toMatchObject({ code: 'TIMEOUT' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('destroys the connection agent when the request fails', async () => {
+    let agent: Agent | undefined;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      agent = init.dispatcher as Agent;
+      throw new Error('connection reset');
+    };
+    await expect(
+      fetchSafeListingUrl('https://example.org/', {
+        resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchImpl,
+      }),
+    ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
+    expect(agent?.destroyed).toBe(true);
   });
 
   it('strips scripts/styles/nav and extracts title and pipe-delimited tables from HTML', async () => {

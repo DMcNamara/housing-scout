@@ -1,15 +1,17 @@
 import {
   APPLICATION_STATUSES,
   type ApplicationStatus,
+  type ExtractionConfidence,
   FEEDBACK_REPORT_FLAGS,
   type FeedbackRating,
   type FeedbackReportFlag,
   formatLocalDeadline,
   getLocalDateString,
+  isValidCalendarDate,
   type ListingCardDto,
   type ListingFeedbackDto,
 } from '@housing-scout/shared';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 export interface ListingCardProps {
   listing: ListingCardDto;
@@ -48,6 +50,14 @@ const REPORT_FLAG_LABELS: Record<FeedbackReportFlag, string> = {
   scam_suspected: 'Possible scam or suspicious fee',
 };
 
+/**
+ * Returns a value only when Stage 1 was confident and its quote was found in the listing.
+ * `low` and `unknown` values may be hallucinated, so they are never shown as facts.
+ */
+function confirmed<T>(field: { value: T | null; confidence: ExtractionConfidence }): T | null {
+  return field.confidence === 'high' || field.confidence === 'medium' ? field.value : null;
+}
+
 function sanitizePhoneHref(rawPhone: string): string | null {
   const cleaned = rawPhone.replace(/[^\d+]/g, '');
   return cleaned.length >= 7 ? `tel:${cleaned}` : null;
@@ -74,11 +84,11 @@ function computeDaysUntil(deadlineYYYYMMDD: string, tz: string): number {
 function formatRentFact(listing: ListingCardDto): string {
   const offerings = listing.extractedFeatures.unitOfferings;
   if (offerings.length === 0) return 'Ask landlord';
-  if (offerings.some((o) => o.rentIsIncomeBased.value === true)) {
+  if (offerings.some((o) => confirmed(o.rentIsIncomeBased) === true)) {
     return '30% of Income (Income-Based)';
   }
   const rents = offerings
-    .map((o) => o.monthlyRent.value)
+    .map((o) => confirmed(o.monthlyRent))
     .filter((v): v is number => v !== null && Number.isFinite(v));
   if (rents.length === 0) return 'Ask landlord';
   const min = Math.min(...rents);
@@ -89,7 +99,7 @@ function formatRentFact(listing: ListingCardDto): string {
 
 function formatBedroomsFact(listing: ListingCardDto): string {
   const beds = listing.extractedFeatures.unitOfferings
-    .map((o) => o.bedrooms.value)
+    .map((o) => confirmed(o.bedrooms))
     .filter((v): v is number => v !== null && Number.isFinite(v));
   if (beds.length === 0) return 'Ask landlord';
   const unique = [...new Set(beds)].sort((a, b) => a - b);
@@ -99,17 +109,17 @@ function formatBedroomsFact(listing: ListingCardDto): string {
 function formatAccessibilityFact(listing: ListingCardDto): string {
   const a = listing.extractedFeatures.accessibility;
   const parts: string[] = [];
-  if (a.hasElevator.value === true) parts.push('Elevator');
-  if (a.isGroundFloor.value === true) parts.push('Ground floor');
-  if (a.stepFreeEntrance.value === true) parts.push('Step-free entrance');
-  if (a.isUpperFloorWalkup.value === true && a.hasElevator.value !== true) {
+  if (confirmed(a.hasElevator) === true) parts.push('Elevator');
+  if (confirmed(a.isGroundFloor) === true) parts.push('Ground floor');
+  if (confirmed(a.stepFreeEntrance) === true) parts.push('Step-free entrance');
+  if (confirmed(a.isUpperFloorWalkup) === true && confirmed(a.hasElevator) !== true) {
     parts.push('Upper-floor walk-up (stairs)');
   }
   return parts.length > 0 ? parts.join(' · ') : 'Confirm stairs/elevator';
 }
 
 function formatUtilitiesFact(listing: ListingCardDto): string {
-  const u = listing.extractedFeatures.utilitiesIncluded.value;
+  const u = confirmed(listing.extractedFeatures.utilitiesIncluded);
   if (!u || u.length === 0) return 'Confirm with landlord';
   if (u.includes('all')) return 'All utilities included';
   if (u.includes('none')) return 'Tenant pays utilities';
@@ -120,18 +130,19 @@ function formatUtilitiesFact(listing: ListingCardDto): string {
 }
 
 function formatParkingFact(listing: ListingCardDto): string {
-  const p = listing.extractedFeatures.hasParking;
-  if (p.value === true) return 'Parking available';
-  if (p.value === false) return 'No parking listed';
+  const hasParking = confirmed(listing.extractedFeatures.hasParking);
+  if (hasParking === true) return 'Parking available';
+  if (hasParking === false) return 'No parking listed';
   return 'Confirm with landlord';
 }
 
 function formatProgramFact(listing: ListingCardDto): string {
   const e = listing.extractedFeatures.eligibility;
   const parts: string[] = [];
-  if (e.ageRestrictedMin.value !== null) parts.push(`${e.ageRestrictedMin.value}+ community`);
-  if (e.isIncomeRestricted.value === true) parts.push('Income-restricted affordable');
-  if (e.acceptsVouchers.value === true) parts.push('Vouchers welcome');
+  const minAge = confirmed(e.ageRestrictedMin);
+  if (minAge !== null) parts.push(`${minAge}+ community`);
+  if (confirmed(e.isIncomeRestricted) === true) parts.push('Income-restricted affordable');
+  if (confirmed(e.acceptsVouchers) === true) parts.push('Vouchers welcome');
   return parts.length > 0 ? parts.join(' · ') : 'Standard / confirm program';
 }
 
@@ -197,18 +208,26 @@ export function ListingCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [checkedQuestions, setCheckedQuestions] = useState<Record<number, boolean>>({});
 
-  const deadlineDateStr =
-    listing.extractedFeatures.availability.applicationDeadline.value ??
+  // Votes and quick actions also change the status, so keep the dropdown in step.
+  useEffect(() => {
+    setSelectedStatus(listing.applicationStatus);
+  }, [listing.applicationStatus]);
+
+  const extractedDeadline = listing.extractedFeatures.availability.applicationDeadline;
+  const confirmedDeadline =
     (listing.applicationDeadline
       ? getLocalDateString(listing.applicationDeadline, huntTimezone)
-      : null);
+      : null) ?? confirmed(extractedDeadline);
+  const deadlineCandidate = confirmedDeadline ?? extractedDeadline.value;
+  const deadlineDateStr =
+    deadlineCandidate && isValidCalendarDate(deadlineCandidate) ? deadlineCandidate : null;
 
   const deadlineDaysLeft = deadlineDateStr ? computeDaysUntil(deadlineDateStr, huntTimezone) : null;
   const deadlineLabel = deadlineDateStr ? formatLocalDeadline(deadlineDateStr, huntTimezone) : null;
 
   const badge = tierBadgeProps(listing.judgeTier, listing.judgeScore);
   const memberVotes = latestVotesByMember(listing.feedback);
-  const phoneValue = listing.extractedFeatures.contactPhone.value;
+  const phoneValue = confirmed(listing.extractedFeatures.contactPhone);
   const phoneHref = phoneValue ? sanitizePhoneHref(phoneValue) : null;
   const locationText = [listing.municipality, listing.state].filter(Boolean).join(', ');
   const redFlags = listing.extractedFeatures.scamOrDuplicateRedFlags;
@@ -295,13 +314,16 @@ export function ListingCard({
       {deadlineLabel ? (
         <div className="mt-4 rounded-xl border-2 border-amber-900 bg-amber-50 p-4 text-amber-950">
           <p className="text-lg font-bold">
-            Application Deadline: {deadlineLabel}
+            {confirmedDeadline ? 'Application Deadline' : 'Possible Deadline'}: {deadlineLabel}
             {deadlineDaysLeft !== null && deadlineDaysLeft >= 0
               ? ` (${deadlineDaysLeft === 0 ? 'due today' : `${deadlineDaysLeft} ${deadlineDaysLeft === 1 ? 'day' : 'days'} left`})`
               : deadlineDaysLeft !== null
                 ? ' (deadline may have passed)'
                 : ''}
           </p>
+          {confirmedDeadline ? null : (
+            <p className="mt-1 text-lg">Please confirm this date with the landlord.</p>
+          )}
         </div>
       ) : null}
 
@@ -413,7 +435,11 @@ export function ListingCard({
             {listing.verifyWithLandlord.map((question, idx) => {
               const checkboxId = `${headingId}-verify-${idx}`;
               return (
-                <div key={question} className="flex items-start gap-3">
+                <label
+                  key={question}
+                  htmlFor={checkboxId}
+                  className="tap-target flex items-center gap-3"
+                >
                   <input
                     id={checkboxId}
                     type="checkbox"
@@ -424,12 +450,10 @@ export function ListingCard({
                         [idx]: e.target.checked,
                       }));
                     }}
-                    className="mt-1 h-6 w-6 shrink-0 accent-blue-900 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-blue-800"
+                    className="h-6 w-6 shrink-0 accent-blue-900 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-blue-800"
                   />
-                  <label htmlFor={checkboxId} className="text-lg leading-snug text-stone-950">
-                    {question}
-                  </label>
-                </div>
+                  <span className="text-lg leading-snug text-stone-950">{question}</span>
+                </label>
               );
             })}
           </div>
@@ -602,7 +626,11 @@ export function ListingCard({
                   {FEEDBACK_REPORT_FLAGS.map((flag) => {
                     const radioId = `${headingId}-report-${flag}`;
                     return (
-                      <div key={flag} className="flex items-center gap-3">
+                      <label
+                        key={flag}
+                        htmlFor={radioId}
+                        className="tap-target flex items-center gap-3"
+                      >
                         <input
                           id={radioId}
                           type="radio"
@@ -610,12 +638,10 @@ export function ListingCard({
                           value={flag}
                           checked={reportFlag === flag}
                           onChange={() => setReportFlag(flag)}
-                          className="h-5 w-5 accent-red-900"
+                          className="h-6 w-6 shrink-0 accent-red-900 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-red-900"
                         />
-                        <label htmlFor={radioId} className="text-lg text-stone-950">
-                          {REPORT_FLAG_LABELS[flag]}
-                        </label>
-                      </div>
+                        <span className="text-lg text-stone-950">{REPORT_FLAG_LABELS[flag]}</span>
+                      </label>
                     );
                   })}
                 </div>

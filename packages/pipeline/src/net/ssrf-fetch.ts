@@ -8,7 +8,7 @@ export const DEFAULT_MANUAL_FETCH_TIMEOUT_MS = 10_000;
 export const DEFAULT_MANUAL_FETCH_MAX_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_MANUAL_FETCH_MAX_REDIRECTS = 3;
 export const DEFAULT_MANUAL_FETCH_USER_AGENT =
-  'HousingScout/1.0 (+https://housingscout.app; senior affordable housing search assistant)';
+  'HousingScout/1.0 (+https://github.com/DMcNamara/housing-scout)';
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const ALLOWED_CONTENT_TYPES = ['text/html', 'application/xhtml+xml', 'text/plain'];
@@ -369,6 +369,26 @@ function deriveTitleFromText(text: string, fallbackUrl: URL): string {
   return firstLine.slice(0, 200);
 }
 
+function createTimeoutError(): ManualFetchError {
+  return new ManualFetchError(
+    'TIMEOUT',
+    'That website took too long to respond. Please paste the listing text instead.',
+  );
+}
+
+/** Rejects with a `TIMEOUT` error if `signal` aborts first (`dns.lookup` itself cannot be aborted). */
+function raceWithAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createTimeoutError());
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
 function isAbortTimeoutError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const name = (err as { name?: string }).name;
@@ -391,10 +411,7 @@ async function readBodyWithByteCap(
     while (true) {
       if (signal.aborted) {
         await reader.cancel().catch(() => undefined);
-        throw new ManualFetchError(
-          'TIMEOUT',
-          'That website took too long to respond. Please paste the listing text instead.',
-        );
+        throw createTimeoutError();
       }
       const { done, value } = await reader.read();
       if (done) break;
@@ -447,7 +464,10 @@ export async function fetchSafeListingUrl(
     while (true) {
       const currentUrl = validateManualFetchUrl(nextUrl);
       const bareHost = getBareHostname(currentUrl);
-      const pinned = await resolveAndValidateHost(bareHost, resolveHost);
+      const pinned = await raceWithAbort(
+        resolveAndValidateHost(bareHost, resolveHost),
+        controller.signal,
+      );
 
       const remainingMs = Math.max(1, deadlineMs - Date.now());
       const agent = new Agent({
@@ -470,14 +490,12 @@ export async function fetchSafeListingUrl(
           },
         });
       } catch (err) {
+        await agent.destroy().catch(() => undefined);
         if (err instanceof SsrfBlockedError || err instanceof ManualFetchError) {
           throw err;
         }
         if (controller.signal.aborted || isAbortTimeoutError(err)) {
-          throw new ManualFetchError(
-            'TIMEOUT',
-            'That website took too long to respond. Please paste the listing text instead.',
-          );
+          throw createTimeoutError();
         }
         throw new ManualFetchError(
           'NETWORK_ERROR',
@@ -580,10 +598,7 @@ export async function fetchSafeListingUrl(
           throw err;
         }
         if (controller.signal.aborted || isAbortTimeoutError(err)) {
-          throw new ManualFetchError(
-            'TIMEOUT',
-            'That website took too long to respond. Please paste the listing text instead.',
-          );
+          throw createTimeoutError();
         }
         throw new ManualFetchError(
           'NETWORK_ERROR',

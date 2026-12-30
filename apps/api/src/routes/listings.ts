@@ -16,9 +16,11 @@ import {
   users,
 } from '@housing-scout/db';
 import {
+  CandidateEvaluationError,
   checkMonthlyLlmBudget,
   evaluateCandidate as defaultEvaluateCandidate,
   fetchSafeListingUrl as defaultFetchSafeListingUrl,
+  detectListingLocation,
   LlmBudgetExceededError,
   loadHudLimitsForLocation,
   ManualFetchError,
@@ -34,6 +36,7 @@ import {
   CreateListingFeedbackResponseSchema,
   HuntIdParamsSchema,
   HuntListingParamsSchema,
+  isValidCalendarDate,
   type ListingCardDto,
   type ListingFeedbackDto,
   type ListingTabCounts,
@@ -43,7 +46,6 @@ import {
   localDeadlineToUtcDate,
   ManualListingRequestSchema,
   ManualListingResponseSchema,
-  type StructuredCriteria,
   UpdateListingStatusRequestSchema,
   UpdateListingStatusResponseSchema,
 } from '@housing-scout/shared';
@@ -141,30 +143,6 @@ function deriveTitleFromRawText(rawText: string): string {
     .find((line) => line.length > 0);
   if (!firstLine) return 'Manual Listing Submission';
   return firstLine.length > 120 ? `${firstLine.slice(0, 117).trimEnd()}…` : firstLine;
-}
-
-function inferHudJurisdictionHint(
-  criteria: StructuredCriteria,
-  rawText: string,
-): { state?: string; countyOrBorough?: string; municipality?: string } {
-  const lowerText = rawText.toLowerCase();
-  for (const j of criteria.jurisdictions) {
-    for (const m of j.municipalities ?? []) {
-      if (lowerText.includes(m.trim().toLowerCase())) {
-        return { state: j.state, countyOrBorough: j.countyOrBorough, municipality: m };
-      }
-    }
-    if (j.countyOrBorough && lowerText.includes(j.countyOrBorough.trim().toLowerCase())) {
-      return { state: j.state, countyOrBorough: j.countyOrBorough };
-    }
-  }
-  const first = criteria.jurisdictions[0];
-  if (!first) return {};
-  return {
-    state: first.state,
-    countyOrBorough: first.countyOrBorough,
-    municipality: first.municipalities?.[0],
-  };
 }
 
 function resolveNextStatusFromFeedback(params: {
@@ -843,14 +821,11 @@ export function registerListingRoutes(
         );
       }
 
-      const hudHint = inferHudJurisdictionHint(
-        hunt.structuredCriteria,
-        `${finalTitle}\n${rawText}`,
-      );
+      // Only use a location the listing itself states. Guessing from the search criteria would
+      // apply another county's income limits and could reject an eligible home.
+      const location = detectListingLocation(`${finalTitle}\n${rawText}`) ?? undefined;
       const hudLimits = await loadHudLimitsForLocation(db, {
-        state: hudHint.state,
-        countyOrBorough: hudHint.countyOrBorough,
-        municipality: hudHint.municipality,
+        ...location,
         householdSize: hunt.structuredCriteria.eligibility.householdSize,
       });
 
@@ -864,7 +839,7 @@ export function registerListingRoutes(
           title: finalTitle,
           url: finalUrl,
           rawText,
-          // Do not pass a fabricated location for OUT_OF_JURISDICTION on free-form manual pastes.
+          location,
           hudLimits,
           forcePersist,
           budgetStatus: {
@@ -877,6 +852,27 @@ export function registerListingRoutes(
           return sendApiError(reply, 429, 'LLM_BUDGET_EXCEEDED', err.message, request.id);
         }
         request.log.error({ err }, 'Manual listing evaluation failed');
+        // Record what the failed attempt already spent so retries count toward the monthly budget.
+        const failure = err instanceof CandidateEvaluationError ? err : null;
+        await db.insert(pipelineRuns).values({
+          huntId,
+          trigger: 'manual',
+          startedAt,
+          completedAt: new Date(),
+          stats: {
+            fetched: 1,
+            skippedSeen: 0,
+            extracted: failure?.stage === 'stage2' ? 1 : 0,
+            rejectedHardFilter: 0,
+            judged: 0,
+            persistedStrong: 0,
+            persistedPossible: 0,
+          },
+          tokenUsage: failure
+            ? { ...failure.tokenTotals }
+            : { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0, byStage: {} },
+          errors: [{ stage: failure?.stage ?? 'unknown', code: 'EVALUATION_FAILED' }],
+        });
         return sendApiError(
           reply,
           503,
@@ -977,11 +973,16 @@ export function registerListingRoutes(
           return null;
         }
 
-        const deadlineDateStr = result.extractedFeatures.availability.applicationDeadline.value;
+        // An unverified deadline must not drive sorting or digests; the card asks to confirm it.
+        const deadline = result.extractedFeatures.availability.applicationDeadline;
         const applicationDeadline =
-          deadlineDateStr && /^\d{4}-\d{2}-\d{2}$/.test(deadlineDateStr)
-            ? localDeadlineToUtcDate(deadlineDateStr, hunt.timezone)
+          deadline.value !== null &&
+          (deadline.confidence === 'high' || deadline.confidence === 'medium') &&
+          isValidCalendarDate(deadline.value)
+            ? localDeadlineToUtcDate(deadline.value, hunt.timezone)
             : null;
+        const municipality = location?.municipality ?? location?.countyOrBorough ?? null;
+        const state = location?.state ?? null;
 
         const judgeCons =
           forcePersist && result.hardFilter.failures.length > 0
@@ -997,6 +998,8 @@ export function registerListingRoutes(
             url: finalUrl ?? null,
             alternateUrls: [],
             title: finalTitle,
+            municipality,
+            state,
             rawText,
             extractedFeatures: result.extractedFeatures,
             judgeScore: result.evaluation.score,
@@ -1013,6 +1016,8 @@ export function registerListingRoutes(
             set: {
               url: finalUrl ?? null,
               title: finalTitle,
+              municipality,
+              state,
               rawText,
               extractedFeatures: result.extractedFeatures,
               judgeScore: result.evaluation.score,

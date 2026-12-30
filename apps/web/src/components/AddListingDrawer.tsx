@@ -10,6 +10,7 @@ export interface AddListingDrawerProps {
 
 /**
  * Native modal `<dialog>` drawer for manual URL/text listing submission.
+ * An outside tap never closes it, so pasted text is not lost by accident.
  * Uses native top-layer focus handling, `Esc` dismissal, and `overscroll-behavior: contain`.
  */
 export function AddListingDrawer({ open, huntId, onClose, onPersisted }: AddListingDrawerProps) {
@@ -46,7 +47,7 @@ export function AddListingDrawer({ open, huntId, onClose, onPersisted }: AddList
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      {...({ closedby: busy ? 'none' : 'any' } as Record<string, string>)}
+      {...({ closedby: busy ? 'none' : 'closerequest' } as Record<string, string>)}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) {

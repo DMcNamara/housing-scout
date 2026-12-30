@@ -15,7 +15,11 @@ import {
   sessions,
   users,
 } from '@housing-scout/db';
-import type { evaluateCandidate, fetchSafeListingUrl } from '@housing-scout/pipeline';
+import {
+  CandidateEvaluationError,
+  type evaluateCandidate,
+  type fetchSafeListingUrl,
+} from '@housing-scout/pipeline';
 import {
   compileRenderedPrompt,
   type ExtractedFeatures,
@@ -323,6 +327,8 @@ describe('M5 manual ingest, listing feed, status & feedback integration', () => 
       expect(body.listing.judgeScore).toBe(88);
       expect(body.listing.judgeTier).toBe('strong');
       expect(body.listing.applicationDeadline).toBe('2027-01-16T04:59:59.000Z');
+      expect(body.listing.municipality).toBe('Mineola');
+      expect(body.listing.state).toBe('NY');
       expect(body.tabCounts.needsReview).toBe(1);
     }
 
@@ -477,6 +483,96 @@ describe('M5 manual ingest, listing feed, status & feedback integration', () => 
       expect(body2.listing.judgeScore).toBe(42);
     }
 
+    await app.close();
+  });
+
+  it('uses only a location stated in the listing for income limits, never the search criteria', async () => {
+    const stubEvaluate = vi.fn<typeof evaluateCandidate>(async () => {
+      throw new Error('stop after capturing input');
+    });
+    const app = await buildApp({
+      checkHealth: async () => true,
+      auth,
+      db,
+      evaluateCandidate: stubEvaluate,
+    });
+    // The hunt's only jurisdiction is Nassau.
+    for (const rawText of [
+      '1BR in Astoria, NY 11102. 50% AMI units, $1,400/month.',
+      'Sunny 1BR with elevator. 50% AMI units, $1,400/month.',
+    ]) {
+      await app.inject({
+        method: 'POST',
+        url: `/api/hunts/${otherHuntId}/listings/manual`,
+        headers: { cookie: outsiderCookie },
+        payload: { rawText },
+      });
+    }
+    const [astoria, unstated] = stubEvaluate.mock.calls.map(([input]) => input);
+    expect(astoria?.location).toEqual({ state: 'NY', municipality: 'Astoria' });
+    expect(astoria?.hudLimits?.mtspLihtc?.areaName).toContain('New York');
+    expect(unstated?.location).toBeUndefined();
+    expect(unstated?.hudLimits).toEqual({ section8: null, mtspLihtc: null });
+    await app.close();
+  });
+
+  it('records spend for failed evaluations so retries count toward the budget', async () => {
+    const app = await buildApp({
+      checkHealth: async () => true,
+      auth,
+      db,
+      evaluateCandidate: async () => {
+        throw new CandidateEvaluationError('stage2', sampleTokenTotals, new Error('boom'));
+      },
+    });
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/hunts/${otherHuntId}/listings/manual`,
+      headers: { cookie: outsiderCookie },
+      payload: { rawText: 'A listing whose evaluation fails in Stage 2.' },
+    });
+    expect(res.statusCode).toBe(503);
+    const runs = await db.select().from(pipelineRuns).where(eq(pipelineRuns.huntId, otherHuntId));
+    const failed = runs.find((run) => run.tokenUsage.estimatedCostUsd === 0.0004);
+    expect(failed?.errors).toEqual([{ stage: 'stage2', code: 'EVALUATION_FAILED' }]);
+    await app.close();
+  });
+
+  it.each([
+    ['unverified', { value: '2027-01-15', confidence: 'low' as const, quote: null }],
+    ['impossible', { value: '2027-02-30', confidence: 'high' as const, quote: 'Feb 30' }],
+  ])('saves a listing with an %s deadline without storing the date', async (label, deadline) => {
+    const features = makeFeatures();
+    features.availability.applicationDeadline = deadline;
+    const app = await buildApp({
+      checkHealth: async () => true,
+      auth,
+      db,
+      evaluateCandidate: async () => ({
+        disposition: 'matched',
+        extractedFeatures: features,
+        hardFilter: emptyHardFilter,
+        evaluation: {
+          score: 60,
+          tier: 'possible',
+          plainEnglishSummary: 'Worth a closer look.',
+          pros: [],
+          cons: [],
+          verifyWithLandlord: [],
+          shouldPersist: true,
+        },
+        tokenTotals: sampleTokenTotals,
+      }),
+    });
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/hunts/${otherHuntId}/listings/manual`,
+      headers: { cookie: outsiderCookie },
+      payload: { rawText: `Listing with an ${label} application deadline.` },
+    });
+    expect(res.statusCode).toBe(201);
+    const body = res.json<ManualListingResponse>();
+    expect(body.outcome === 'persisted' && body.listing.applicationDeadline).toBeNull();
     await app.close();
   });
 

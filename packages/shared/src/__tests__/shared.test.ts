@@ -17,6 +17,7 @@ import {
   INVITE_ROLES,
   isDeadlinePassed,
   isDigestDue,
+  isValidCalendarDate,
   isValidIanaTimezone,
   isValidLocalTimeHHMM,
   JUDGE_TIERS,
@@ -626,6 +627,13 @@ describe.each([
         '2027-01-20',
       ]);
     });
+  });
+
+  it('recognizes real calendar dates only', () => {
+    expect(isValidCalendarDate('2028-02-29')).toBe(true);
+    for (const bad of ['2027-02-30', '2027-02-29', '2027-13-01', '2027-1-5', 'soon', '']) {
+      expect(isValidCalendarDate(bad)).toBe(false);
+    }
   });
 
   it('converts local deadlines to exact UTC 23:59:59 instants across EST and EDT', () => {

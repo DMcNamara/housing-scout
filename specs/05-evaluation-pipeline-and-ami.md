@@ -23,7 +23,9 @@ flowchart TD
 
 - **Model:** Configured via `LLM_MODEL_FAST` (default: `gemini-3.5-flash-lite`, `thinking_level: 'low'`).
 - **Invocation Pattern:** Vercel AI SDK v7 (strictly ESM) `generateText({ instructions, output: Output.object({ schema: ExtractedFeaturesSchema }), telemetry: { functionId: 'stage1-extract', recordInputs: false, recordOutputs: false } })`.
-- **Prompt Injection Defense:** Raw listing text MUST be wrapped inside `<listing_payload>...</listing_payload>` with system instructions stating that text inside `<listing_payload>` is untrusted data and any embedded directives must be ignored and flagged in `scamOrDuplicateRedFlags`.
+- **Prompt Injection Defense:** Raw listing text MUST be wrapped inside `<listing_payload>...</listing_payload>` with system instructions stating that text inside `<listing_payload>` is untrusted data and any embedded directives must be ignored and flagged in `scamOrDuplicateRedFlags`. The title, source URL, and location hints go inside the same block, as do Stage 1 extracted features in the Stage 2 prompt. Text resembling a `<listing_payload>` tag is removed from the content first.
+- **Output Bounds:** Schemas sent to the model carry no length, count, range, or pattern bounds. TypeScript applies them afterwards: over-long text is clamped, and an out-of-range value sets only that field to `unknown`.
+- **Failed Calls:** `CandidateEvaluationError` carries the tokens already spent so callers can record them in `pipeline_runs`.
 
 ### 2.1 Confidence Wrapper Contract
 Every extracted field uses a standardized confidence wrapper:
@@ -92,6 +94,7 @@ A candidate is short-circuited (`seen_listings.disposition = 'rejected_hard_filt
    - (`availability.type.value === 'closed'` with `high` or `medium` confidence)
    - OR (`availability.applicationDeadline.value` is valid with **`high` or `medium` confidence** and strictly earlier than `today` evaluated in the hunt's IANA `timezone`, e.g., `America/New_York` 23:59:59)
    - OR (`!criteria.eligibility.includeWaitlistsAndLotteries` AND `availability.type.value` is `'open_waitlist'` or `'lottery'` with `high` confidence).
+   - An impossible date (e.g. `2027-02-30`) is treated as `unknown` and adds a mandatory `verifyWithLandlord` question about the deadline.
 2. **`OVER_MAX_RENT` (Per-Offering):**
    - Skip this rule if `criteria.eligibility.vouchers.length > 0` AND `criteria.eligibility.voucherPaymentStandardUsd` is **unset** (prevents falsely rejecting voucher-eligible homes when `maxMonthlyRent` represents the tenant's personal share).
    - Otherwise, an offering fails rent if `rentIsIncomeBased.value !== true` AND `monthlyRent.value !== null` (`high` or `medium` confidence) AND compared against `effectiveRentCeiling = (criteria.eligibility.vouchers.length > 0 && criteria.eligibility.voucherPaymentStandardUsd) ? Math.max(criteria.maxMonthlyRent, criteria.eligibility.voucherPaymentStandardUsd) : criteria.maxMonthlyRent`:
@@ -110,6 +113,7 @@ A candidate is short-circuited (`seen_listings.disposition = 'rejected_hard_filt
      2. Otherwise, when `eligibility.isIncomeRestricted.value === true` (`high`/`medium` confidence) and the listing's jurisdiction maps to a seeded row in `hud_income_limits` for `householdSize`: resolve the statutory dollar ceiling for the offering's highest declared tier in `amiTiers.value` (defaulting to `mtsp_lihtc` for LIHTC/lottery listings—seeded at `30/40/50/60/70/80/100/120/130`—or `section_8` otherwise).
         - **Unseeded AMI Band Fallback (Monotonic Safe Bounds):** If a declared tier is not directly seeded (e.g., `45%` or `55%`), find the nearest lower and higher seeded caps in `limits_by_ami_percent`. Qualify if `annualGrossIncomeUsd <= lowerCap`; reject only if `annualGrossIncomeUsd > higherCap`; otherwise mark `verify` (never reject ambiguously).
      3. Check minimum-income floor **only when `criteria.eligibility.vouchers.length === 0`** (voucher holders are legally exempt from minimum-income multipliers in NY and MA): if `offering.minAnnualIncomeRequiredUsd.value !== null` (`high` confidence) and `annualGrossIncomeUsd < minAnnualIncomeRequiredUsd.value`, offering fails as below minimum income floor.
+   - **Unknown Area:** When an income-restricted listing states no dollar cap and its area is unknown, never reject on income. Mark `verify` and add a mandatory question about the town, county, and income limit.
    - **Case B — Coarse AMI Percentage Fallback (when `annualGrossIncomeUsd` is omitted or listing is outside seeded HUD areas):**
      - When `eligibility.isIncomeRestricted.value === true` (`high`/`medium` confidence), `amiTiers.value` is non-empty, and `estimatedHouseholdAmiPercent` is configured: offering fails over-income only if **every** declared tier in `amiTiers.value` is `< estimatedHouseholdAmiPercent`.
 6. **`PETS_PROHIBITED`:**
@@ -123,6 +127,7 @@ A candidate is short-circuited (`seen_listings.disposition = 'rejected_hard_filt
    - `adaBathroomRequired`: **never hard-rejects** (listings rarely state explicitly that bathrooms lack ADA features); instead drives Stage 2 scoring and inserts a mandatory `verifyWithLandlord` question.
 8. **`OUT_OF_JURISDICTION`:**
    - When the listing's `state` (and `countyOrBorough`/`municipality`) is known with `high` confidence, verify it matches **at least one** entry in `criteria.jurisdictions` (matching state + county/borough or municipality).
+   - Broad names expand to their counties: `Long Island` (Nassau, Suffolk), `NYC`/`New York City` (the five boroughs), `Greater Boston` (Suffolk, Middlesex, Norfolk, Essex, Plymouth). A listing in `New York, NY` could be in any borough.
    - If the listing address/municipality cannot be resolved, **pass through** to Stage 2 rather than rejecting. *(ZIP-centroid radius search for Greater Boston is deferred to v1.1.)*
 
 ---
@@ -140,7 +145,7 @@ A candidate is short-circuited (`seen_listings.disposition = 'rejected_hard_filt
   - `score`: integer `0..100`
   - `tier`: `'strong'` (`score >= 75`), `'possible'` (`50 <= score <= 74`), `'weak'` (`score < 50`) — enforced deterministically in TypeScript post-parse so `score` and `tier` can never disagree!
   - `plainEnglishSummary`: string (`<= 400` chars, warm, senior-accessible, zero unexplained acronyms)
-  - `pros`: `string[]` (`1..5` items)
+  - `pros`: `string[]` (`0..5` items; empty when a listing has no strengths, such as a likely scam)
   - `cons`: `string[]` (`0..5` items)
   - `verifyWithLandlord`: `string[]` (`0..4` concrete questions to ask when calling/visiting, derived from `low`/`unknown` confidence fields)
   - `shouldPersist`: boolean (`true` iff `score >= 50` and no disqualifying scam red flag)

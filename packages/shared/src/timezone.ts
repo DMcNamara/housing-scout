@@ -33,6 +33,16 @@ function parsePlainDate(value: string): { year: number; month: number; day: numb
   return { year, month, day };
 }
 
+/** Returns `true` for a real `YYYY-MM-DD` calendar date (rejects e.g. `2027-02-30`). */
+export function isValidCalendarDate(value: string): boolean {
+  try {
+    parsePlainDate(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isValidIanaTimezone(tz: string): boolean {
   if (!tz || typeof tz !== 'string') return false;
   try {
