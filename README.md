@@ -21,7 +21,8 @@ An intelligent, senior-accessible affordable housing aggregation, evaluation, an
 │   ├── 07-frontend-ux-and-digests.md         # Senior-friendly React 19 UI, voice notes, digests & HMAC links
 │   ├── 08-observability-security-and-ops.md  # OpenTelemetry -> Sentry v11, Docker, Cloud Run Service/Job
 │   ├── 09-milestones-and-tasks.md            # Small, testable increments (M1-M9) & exit verification gates
-│   └── 10-spec-review-and-open-decisions.md  # Review findings, applied fixes & locked owner decisions
+│   ├── 10-spec-review-and-open-decisions.md  # Review findings, applied fixes & locked owner decisions
+│   └── 11-hunt-monitoring.md                 # Owner monitoring & debugging page (M8)
 └── docs/
     └── adr/                                  # Architecture Decision Records (0001-0010)
 ```

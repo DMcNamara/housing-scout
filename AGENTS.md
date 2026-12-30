@@ -57,4 +57,5 @@ All implementation work MUST treat `specs/` and `docs/adr/` as the authoritative
 | `specs/08-observability-security-and-ops.md` | OTel -> Sentry v11 tracing, Docker multi-stage build (Node 26), Cloud Run Service & Job |
 | `specs/09-milestones-and-tasks.md` | Small, testable vertical increments (`M1`–`M9`), dependencies, and exit gates |
 | `specs/10-spec-review-and-open-decisions.md` | Architectural review findings, resolved errata, and locked decision log |
+| `specs/11-hunt-monitoring.md` | Owner monitoring page (M8): evaluation snapshots, run stats, ops endpoints, privacy |
 | `docs/adr/0001..0010-*.md` | Architecture Decision Records |

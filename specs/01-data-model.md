@@ -191,12 +191,18 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `content_hash` | `text` | `NOT NULL` | SHA-256 of normalized price + availability + description |
 | `disposition` | `text` | `NOT NULL` | `CHECK (disposition IN ('matched', 'rejected_hard_filter', 'rejected_judge', 'expired'))` |
 | `reject_reason` | `text` | `NULL` | Machine/human diagnostic code when rejected |
+| `title` | `text` | `NULL` | Listing title at the latest evaluation |
+| `url` | `text` | `NULL` | Source URL at the latest evaluation |
+| `extracted_features` | `jsonb` | `NULL` | Quote-verified Stage 1 `ExtractedFeatures` from the latest evaluation, saved or rejected |
+| `judge_score` | `integer` | `NULL` | Latest Stage 2 score, `CHECK (judge_score >= 0 AND judge_score <= 100)`; null when Stage 2 did not run |
+| `judge_summary` | `text` | `NULL` | Latest Stage 2 plain-English summary, saved or rejected |
 | `first_seen_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 | `last_seen_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 
 - **Constraints & Indexes:**
   - `UNIQUE (hunt_id, source_id, external_id)`
   - Index on `(hunt_id, canonical_address_hash)`
+- **Snapshot Columns (M8):** Write rules and backfill are in [`11`](./11-hunt-monitoring.md) §2.1.
 
 ### 4.8 `listings`
 | Column | Type | Null | Constraints / Notes |
@@ -251,7 +257,7 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `trigger` | `text` | `NOT NULL` | `CHECK (trigger IN ('scheduled', 'manual'))` |
 | `started_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 | `completed_at` | `timestamptz` | `NULL` | Null while running |
-| `stats` | `jsonb` | `NOT NULL` | `{ fetched, skippedSeen, extracted, rejectedHardFilter, judged, persistedStrong, persistedPossible }` |
+| `stats` | `jsonb` | `NOT NULL` | `{ fetched, skippedSeen, extracted, rejectedHardFilter, judged, persistedStrong, persistedPossible }`, plus `rejectedJudge`, `persistedWeak`, `rejectionsByCode`, and `adapterTypes` on runs from M8 onward ([`11`](./11-hunt-monitoring.md) §2.2) |
 | `token_usage` | `jsonb` | `NOT NULL` | `{ promptTokens, completionTokens, estimatedCostUsd, byStage }` |
 | `errors` | `jsonb` | `NOT NULL` | `DEFAULT '[]'` (adapter/stage error records) |
 

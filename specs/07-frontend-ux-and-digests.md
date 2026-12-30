@@ -54,7 +54,7 @@ Organized into 4 **mutually exclusive** high-contrast tabs driven directly by `a
 
 ### 2.5 Manual Paste / URL Drawer & Pipeline Console
 - **Add a Listing (`/hunts/:huntId/add`):** Paste a URL or copy-pasted listing text for immediate evaluation.
-- **Pipeline Observability Dashboard (`/hunts/:huntId/ops` — `owner` only):** Displays source health status, recent `pipeline_runs` stats, token counts, and estimated monthly USD cost.
+- **Pipeline Observability Dashboard (`/hunts/:huntId/ops` — `owner` only):** Displays source health status, recent `pipeline_runs` stats, token counts, estimated monthly USD cost, rejection reasons, evaluated listings with extracted fields, and member interactions. Layout and display rules are in [`11`](./11-hunt-monitoring.md) §4.
 
 ---
 
