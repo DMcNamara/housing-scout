@@ -1,6 +1,6 @@
 # 09 — Incremental Development Milestones & Testable Slices (v1 MVP)
 
-To keep risk low and ship a working MVP quickly, Housing Scout v1 is divided into **7 small, independently testable increments (`M1`–`M7`, plus `M3.5` Walking Skeleton Deploy)**.
+To keep risk low and ship a working MVP quickly, Housing Scout v1 is divided into **8 small, independently testable increments (`M1`–`M8`, plus `M3.5` Walking Skeleton Deploy)**.
 
 ## Milestone Dependency Graph
 
@@ -14,6 +14,7 @@ flowchart TD
     M4 --> M6["M6: LIHP Adapter, seen_listings & Scheduled Worker"]
     M5 --> M7["M7: Daily Digest Email & 7-Day Zero-Login Voting"]
     M6 --> M7
+    M7 --> M8["M8: Hunt Monitoring & Debugging"]
 ```
 
 ---
@@ -121,8 +122,24 @@ flowchart TD
 
 ---
 
+## M8 — Hunt Monitoring & Debugging
+
+Full specification: [`11-hunt-monitoring.md`](./11-hunt-monitoring.md).
+
+- [ ] Add `title`, `url`, `extracted_features`, `judge_score`, and `judge_summary` to `seen_listings` with a backfill migration, and write them from the worker and manual ingest.
+- [ ] Record `rejectedJudge`, `persistedWeak`, `rejectionsByCode`, and `adapterTypes` in `pipeline_runs.stats`, and show them in the runs table.
+- [ ] Implement `GET /api/hunts/:huntId/ops/seen-listings` and the evaluated listings table with field-level confidence and quotes.
+- [ ] Implement `GET /api/hunts/:huntId/ops/summary`, the overview, and the interactions log.
+
+**M8 Verification Gate:**
+- Every test in [`11`](./11-hunt-monitoring.md) §6 passes.
+- After one worker run over fixtures containing a saved, a rule-rejected, and a judge-rejected listing, the owner can see all three on `/hunts/:huntId/ops` with their reasons, extracted fields, and quotes, and the counts match the run.
+
+---
+
 ## Post-MVP Roadmap (Deferred)
 
+- **Monitoring follow-ups (as usage shows a need):** `hunt_activity_events`, `pipeline_run_items`, raw text for rejected listings, alerts, and owner re-evaluate/force-save actions ([`11`](./11-hunt-monitoring.md) §1).
 - **v1.1 (Multi-Source Expansion):** Add `infra/cloudflare-email-worker/` (`inbound_email` + Gmail forwarding confirmation relay + multi-listing splitter), `NycHousingConnectAdapter`, `NysHousingSearchAdapter`, `HousingNavigatorMaAdapter`, ZIP-centroid radius search, and cross-source dedup across distinct `seen_listing_id`.
 - **v1.5 (Adaptive Memory):** Reintroduce `house_hunt_memory_versions`, Stage 3 feedback mining with parent-row `FOR UPDATE` locking and `hard_constraint` immutability, 40-rule compaction, and 1-click rollback.
 - **v2:** Automated annual HUD `AmiLookupService`, criteria-change re-evaluation of stored `seen_listings`, PDF brochure parsing, and optional `digests`/`digest_deliveries` + email-reply parsing / `jobs` queue if volume warrants.

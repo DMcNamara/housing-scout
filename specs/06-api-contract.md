@@ -59,6 +59,8 @@
 | `PATCH /api/hunts/:huntId/sources/:sourceId` | `owner` | `{ label?, config?, enabled? }` | Updates adapter settings or toggles `enabled`. |
 | `POST /api/hunts/:huntId/runs` | `owner` | `{ sourceIds?: string[] }` | Runs hunt ingestion + evaluation guarded by `pg_try_advisory_lock(hashtext(huntId))` with a bounded request timeout (`45s` default, returning `409 RUN_ALREADY_IN_PROGRESS` if locked; normal scheduled execution runs via `apps/worker` on Cloud Scheduler). |
 | `GET /api/hunts/:huntId/runs` | `owner` | `?limit=25` | Returns `pipeline_runs` telemetry (`stats`, `token_usage`, `errors`, `durationMs`) and `monthlyBudget` (`allowed`, `spentUsd`, `budgetUsd`, `remainingUsd`). |
+| `GET /api/hunts/:huntId/ops/summary` | `owner` | `?window=30d\|all` | Returns run totals, rejection reasons, triage counts, digest status, and recent feedback. Contract in [`11`](./11-hunt-monitoring.md) §3.1. |
+| `GET /api/hunts/:huntId/ops/seen-listings` | `owner` | `?outcome=&sourceId=&cursor=&limit=25` | Cursor-paginated saved and rejected listings with extracted fields, confidence, and quotes. Contract in [`11`](./11-hunt-monitoring.md) §3.2. |
 
 ### 2.5 Zero-Login Email Action Endpoints (7-Day HMAC)
 
