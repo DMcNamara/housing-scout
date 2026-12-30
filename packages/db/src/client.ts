@@ -5,19 +5,67 @@ import * as schema from './schema.js';
 
 export type Database = NodePgDatabase<typeof schema>;
 
-export function createPool(connectionString: string): pg.Pool {
-  return new pg.Pool({ connectionString });
+export const DEFAULT_CONNECTION_TIMEOUT_MS = 2_500;
+export const DEFAULT_QUERY_TIMEOUT_MS = 10_000;
+export const DEFAULT_HEALTH_CHECK_TIMEOUT_MS = 2_500;
+
+export interface CreatePoolOptions {
+  connectionTimeoutMillis?: number;
+  queryTimeoutMillis?: number;
+  onError?: (err: Error) => void;
+}
+
+export interface CheckDbHealthOptions {
+  timeoutMs?: number;
+}
+
+export function createPool(connectionString: string, options: CreatePoolOptions = {}): pg.Pool {
+  const pool = new pg.Pool({
+    connectionString,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? DEFAULT_CONNECTION_TIMEOUT_MS,
+    query_timeout: options.queryTimeoutMillis ?? DEFAULT_QUERY_TIMEOUT_MS,
+  });
+  const onError =
+    options.onError ??
+    ((err: Error) => {
+      const code = (err as { code?: unknown }).code;
+      console.error('Unexpected idle PostgreSQL client error:', {
+        code: typeof code === 'string' ? code : undefined,
+        message: err.message,
+      });
+    });
+  pool.on('error', onError);
+  return pool;
 }
 
 export function createDb(pool: pg.Pool): Database {
   return drizzle(pool, { schema });
 }
 
-export async function checkDbHealth(db: Database): Promise<boolean> {
+export async function checkDbHealth(
+  db: Database,
+  options: CheckDbHealthOptions = {},
+): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_HEALTH_CHECK_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const queryPromise = Promise.resolve()
+    .then(() => db.execute(sql`SELECT 1`))
+    .then(() => true);
+  // Prevent unhandled rejection if the query fails after the timeout wins the race.
+  queryPromise.catch(() => {});
+
+  const timeoutPromise = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+
   try {
-    await db.execute(sql`SELECT 1`);
-    return true;
+    return await Promise.race([queryPromise, timeoutPromise]);
   } catch {
     return false;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
 }

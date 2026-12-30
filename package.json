@@ -11,9 +11,9 @@
     "typecheck": "pnpm -r typecheck",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "test": "vitest run",
-    "test:unit": "vitest run --exclude '**/*.integration.test.ts'",
-    "test:integration": "vitest run integration",
+    "test": "pnpm build && vitest run",
+    "test:unit": "pnpm build && vitest run --exclude '**/*.integration.test.ts'",
+    "test:integration": "pnpm build && vitest run integration",
     "db:generate": "pnpm --filter @housing-scout/db db:generate",
     "db:migrate": "pnpm --filter @housing-scout/db db:migrate",
     "db:seed": "pnpm --filter @housing-scout/db db:seed"

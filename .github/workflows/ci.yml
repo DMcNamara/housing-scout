@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check-and-test:
+    name: Lint, Typecheck & Tests (Postgres 18)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: housing
+          POSTGRES_PASSWORD: housing
+          POSTGRES_DB: housing_scout_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U housing -d housing_scout_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js from .nvmrc
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install pnpm 12
+        run: npm install -g pnpm@12
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Build
+        run: pnpm build
+
+      - name: Typecheck (including tests)
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test:unit
+
+      - name: Integration tests
+        env:
+          TEST_DATABASE_URL: postgres://housing:housing@localhost:5432/housing_scout_test
+        run: pnpm test:integration
+
+  docker:
+    name: Docker Build & Runtime Smoke Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build runtime-api target
+        run: docker build --target runtime-api -t housing-scout-api:ci .
+
+      - name: Build runtime-worker target
+        run: docker build --target runtime-worker -t housing-scout-worker:ci .
+
+      - name: Smoke-test runtime-worker
+        run: docker run --rm housing-scout-worker:ci
+
+      - name: Smoke-test runtime-api with Postgres 18
+        run: |
+          set -euo pipefail
+          docker network create ci-net
+          docker run -d --name ci-pg --network ci-net \
+            -e POSTGRES_USER=housing \
+            -e POSTGRES_PASSWORD=housing \
+            -e POSTGRES_DB=housing_scout_test \
+            postgres:18-alpine
+          for i in $(seq 1 30); do
+            if docker exec ci-pg pg_isready -U housing -d housing_scout_test >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec ci-pg pg_isready -U housing -d housing_scout_test
+
+          docker run -d --name ci-api --network ci-net \
+            -p 3000:3000 \
+            -e DATABASE_URL=postgres://housing:housing@ci-pg:5432/housing_scout_test \
+            housing-scout-api:ci
+
+          HEALTH=""
+          for i in $(seq 1 30); do
+            if HEALTH="$(curl -fsS http://localhost:3000/health 2>/dev/null)"; then
+              break
+            fi
+            sleep 1
+          done
+          echo "GET /health -> ${HEALTH}"
+          test "${HEALTH}" = '{"status":"ok","database":"up"}'
+
+          ROOT_CODE="$(curl -sS -o /tmp/root.html -w '%{http_code}' http://localhost:3000/)"
+          echo "GET / -> HTTP ${ROOT_CODE}"
+          test "${ROOT_CODE}" -eq 200
+          grep -qi '<html' /tmp/root.html
+
+          API_404_CODE="$(curl -sS -o /tmp/api404.json -w '%{http_code}' http://localhost:3000/api/nonexistent)"
+          echo "GET /api/nonexistent -> HTTP ${API_404_CODE} $(cat /tmp/api404.json)"
+          test "${API_404_CODE}" -eq 404
+          grep -q '"NOT_FOUND"' /tmp/api404.json
+
+      - name: Cleanup Docker smoke-test resources
+        if: always()
+        run: |
+          docker rm -f ci-api ci-pg 2>/dev/null || true
+          docker network rm ci-net 2>/dev/null || true

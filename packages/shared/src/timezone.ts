@@ -123,12 +123,15 @@ export function isDeadlinePassed(
   return localToday > deadlineDateYYYYMMDD;
 }
 
-export interface IsDigestDueParams {
+export interface DigestWindowParams {
   digestTimeLocal: string;
-  lastDigestSentLocalDate: string | null;
   timezone: string;
   windowMinutes?: number;
   now?: Date;
+}
+
+export interface IsDigestDueParams extends DigestWindowParams {
+  lastDigestSentLocalDate: string | null;
 }
 
 function hhmmToMinutes(value: string): number {
@@ -136,15 +139,62 @@ function hhmmToMinutes(value: string): number {
   return (hours ?? 0) * 60 + (minutes ?? 0);
 }
 
+function subtractDays(dateYYYYMMDD: string, days: number): string {
+  const { year, month, day } = parsePlainDate(dateYYYYMMDD);
+  const d = new Date(Date.UTC(year, month - 1, day - days));
+  const y = String(d.getUTCFullYear()).padStart(4, '0');
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${dd}`;
+}
+
+function resolveLocalInstantMsFallback(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  tz: string,
+): number {
+  const targetUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  let guess = targetUtc;
+  for (let i = 0; i < 2; i += 1) {
+    const parts = formatter.formatToParts(new Date(guess));
+    const get = (type: Intl.DateTimeFormatPartTypes) =>
+      Number(parts.find((p) => p.type === type)?.value ?? 0);
+    const localAsUtc = Date.UTC(
+      get('year'),
+      get('month') - 1,
+      get('day'),
+      get('hour'),
+      get('minute'),
+      get('second'),
+    );
+    const diff = targetUtc - localAsUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
 /**
- * Evaluates DST-safe daily digest eligibility in the hunt's local IANA timezone.
- * Bounds delivery to `[digestTimeLocal, digestTimeLocal + windowMinutes)` so late-night
- * hourly sweeps wait for the next morning rather than sending at e.g. 11:00 PM.
+ * Returns the local calendar date (`YYYY-MM-DD`) on which the active digest delivery
+ * window started when `now` falls inside `[digestTimeLocal, digestTimeLocal + windowMinutes)`,
+ * wrapping cleanly past midnight for late-night digest times. Returns `null` outside the window.
  */
-export function isDigestDue(params: IsDigestDueParams): boolean {
+export function getDigestWindowStartDate(params: DigestWindowParams): string | null {
   const {
     digestTimeLocal,
-    lastDigestSentLocalDate,
     timezone,
     windowMinutes = DEFAULT_DIGEST_WINDOW_MINUTES,
     now = new Date(),
@@ -155,19 +205,51 @@ export function isDigestDue(params: IsDigestDueParams): boolean {
   if (!isValidLocalTimeHHMM(digestTimeLocal)) {
     throw new Error(`Invalid local digest time (expected HH:mm): ${digestTimeLocal}`);
   }
+  if (!Number.isFinite(windowMinutes) || windowMinutes <= 0 || windowMinutes >= 1440) {
+    throw new Error(`Invalid windowMinutes (expected 1..1439): ${String(windowMinutes)}`);
+  }
   const localDate = getLocalDateString(now, timezone);
   const localTime = getLocalTimeString(now, timezone);
   const localMinutes = hhmmToMinutes(localTime);
   const targetMinutes = hhmmToMinutes(digestTimeLocal);
-  const windowEndMinutes = Math.min(1440, targetMinutes + windowMinutes);
+  const rawEnd = targetMinutes + windowMinutes;
 
-  if (localMinutes < targetMinutes || localMinutes >= windowEndMinutes) {
+  if (rawEnd <= 1440) {
+    if (localMinutes >= targetMinutes && localMinutes < rawEnd) {
+      return localDate;
+    }
+    return null;
+  }
+
+  const overflowMinutes = rawEnd - 1440;
+  if (localMinutes >= targetMinutes) {
+    return localDate;
+  }
+  if (localMinutes < overflowMinutes) {
+    return subtractDays(localDate, 1);
+  }
+  return null;
+}
+
+/**
+ * Evaluates DST-safe daily digest eligibility in the hunt's local IANA timezone.
+ * Bounds delivery to `[digestTimeLocal, digestTimeLocal + windowMinutes)` (wrapping past
+ * midnight for late digest times) and compares `lastDigestSentLocalDate` against the date
+ * the window started so wrapped digests never double-send or skip the next day.
+ */
+export function isDigestDue(params: IsDigestDueParams): boolean {
+  const { lastDigestSentLocalDate } = params;
+  if (lastDigestSentLocalDate !== null) {
+    parsePlainDate(lastDigestSentLocalDate);
+  }
+  const windowStartDate = getDigestWindowStartDate(params);
+  if (windowStartDate === null) {
     return false;
   }
   if (lastDigestSentLocalDate === null) {
     return true;
   }
-  return lastDigestSentLocalDate < localDate;
+  return lastDigestSentLocalDate < windowStartDate;
 }
 
 /**
@@ -176,6 +258,9 @@ export function isDigestDue(params: IsDigestDueParams): boolean {
  */
 export function formatLocalDeadline(deadlineDateYYYYMMDD: string, tz: string): string {
   const { year, month, day } = parsePlainDate(deadlineDateYYYYMMDD);
+  if (!isValidIanaTimezone(tz)) {
+    throw new Error(`Invalid IANA timezone: ${tz}`);
+  }
   const temporal = (globalThis as { Temporal?: typeof Temporal }).Temporal;
   let instantMs: number;
   if (temporal) {
@@ -188,15 +273,16 @@ export function formatLocalDeadline(deadlineDateYYYYMMDD: string, tz: string): s
       second: 0,
     }).toZonedDateTime(tz, { disambiguation: 'later' }).epochMilliseconds;
   } else {
-    instantMs = Date.UTC(year, month - 1, day, 17, 0, 0);
+    instantMs = resolveLocalInstantMsFallback(year, month, day, 23, 59, tz);
   }
+  // Format calendar date independently of tz so UTC+7..UTC+14 zones never roll to the next day.
   const datePart = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
+    timeZone: 'UTC',
     weekday: 'long',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
-  }).format(new Date(instantMs));
+  }).format(new Date(Date.UTC(year, month - 1, day, 12, 0, 0)));
   const tzAbbr =
     new Intl.DateTimeFormat('en-US', {
       timeZone: tz,
