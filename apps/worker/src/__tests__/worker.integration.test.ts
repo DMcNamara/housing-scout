@@ -573,7 +573,152 @@ describe('worker ingestion, seen_listings dedup & advisory lock (integration)', 
       .select()
       .from(seenListings)
       .where(and(eq(seenListings.huntId, hunt.id), eq(seenListings.externalId, 'nys:dup-2a')));
-    expect(mergedSeen[0]?.rejectReason).toBe('MERGED_CROSS_SOURCE');
+    expect(mergedSeen[0]).toMatchObject({
+      rejectReason: 'MERGED_CROSS_SOURCE',
+      title: expect.any(String),
+      url: expect.stringContaining('https://'),
+      extractedFeatures: null,
+      judgeScore: null,
+      judgeSummary: null,
+    });
+  });
+
+  it('records a snapshot of every evaluation and per-run rejection reasons (M8)', async () => {
+    const { hunt } = await seedHunt('M8 Snapshot Test');
+    // Distinctive income that must never appear in monitoring data.
+    const income = 73_219;
+    await db
+      .update(houseHunts)
+      .set({
+        structuredCriteria: {
+          ...sampleCriteria,
+          eligibility: { ...sampleCriteria.eligibility, annualGrossIncomeUsd: income },
+        },
+      })
+      .where(eq(houseHunts.id, hunt.id));
+
+    const candidate = (id: string, rawText: string) => ({
+      externalId: `lihp:${id}`,
+      sourceType: 'lihp' as const,
+      url: `https://www.lihp.org/project/${id}/`,
+      title: `Home ${id}`,
+      rawText,
+      municipality: 'Bay Shore',
+      state: 'NY' as const,
+      fetchedAt: '2026-12-30T15:00:00.000Z',
+    });
+    let candidates = [
+      candidate('saved', 'saved v1'),
+      candidate('rule', 'rule v1'),
+      candidate('judge', 'judge v1'),
+    ];
+    const adapters: AdapterRegistry = new Map<AdapterType, IngestionAdapter>([
+      ['lihp', { adapterType: 'lihp', fetchCandidates: async () => candidates }],
+    ]);
+    const matched = makeEvalResult({ rent: 1400, score: 80, tier: 'strong' });
+    if (matched.disposition !== 'matched') throw new Error('Expected a matched result.');
+    const evalMock = vi.fn<typeof evaluateCandidate>(async (input) => {
+      if (input.rawText.startsWith('saved v1')) return matched;
+      if (input.rawText.startsWith('judge')) {
+        return {
+          ...matched,
+          disposition: 'rejected_judge',
+          evaluation: {
+            ...matched.evaluation,
+            score: 42,
+            tier: 'weak',
+            plainEnglishSummary: 'Asks for a deposit before viewing.',
+            shouldPersist: false,
+          },
+        };
+      }
+      return {
+        disposition: 'rejected_hard_filter',
+        extractedFeatures: matched.extractedFeatures,
+        hardFilter: matched.hardFilter,
+        rejectRuleCode: 'OVER_MAX_RENT',
+        rejectReason: 'Monthly rent ($3000) exceeds ceiling ($2750).',
+        tokenTotals: matched.tokenTotals,
+      };
+    });
+    const run = () => runWorker(db, { huntId: hunt.id, adapters, evaluateCandidate: evalMock });
+    const seen = async (id: string) => {
+      const [row] = await db
+        .select()
+        .from(seenListings)
+        .where(and(eq(seenListings.huntId, hunt.id), eq(seenListings.externalId, `lihp:${id}`)));
+      if (!row) throw new Error(`Missing seen_listings row ${id}`);
+      return row;
+    };
+
+    await run();
+    expect(await seen('saved')).toMatchObject({
+      title: 'Home saved',
+      url: 'https://www.lihp.org/project/saved/',
+      extractedFeatures: matched.extractedFeatures,
+      judgeScore: 80,
+      judgeSummary: matched.evaluation.plainEnglishSummary,
+    });
+    expect(await seen('rule')).toMatchObject({
+      title: 'Home rule',
+      extractedFeatures: matched.extractedFeatures,
+      judgeScore: null,
+      judgeSummary: null,
+    });
+    expect(await seen('judge')).toMatchObject({
+      extractedFeatures: matched.extractedFeatures,
+      judgeScore: 42,
+      judgeSummary: 'Asks for a deposit before viewing.',
+    });
+
+    const [firstRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.huntId, hunt.id));
+    expect(firstRun?.stats).toMatchObject({
+      rejectedHardFilter: 1,
+      rejectedJudge: 1,
+      persistedStrong: 1,
+      persistedWeak: 0,
+      rejectionsByCode: { OVER_MAX_RENT: 1, JUDGE_REJECTED: 1 },
+      adapterTypes: ['lihp'],
+    });
+
+    // Unchanged listing: fills a missing title and URL without calling the LLM.
+    await db
+      .update(seenListings)
+      .set({ title: null, url: null })
+      .where(eq(seenListings.id, (await seen('rule')).id));
+    evalMock.mockClear();
+    await run();
+    expect(evalMock).not.toHaveBeenCalled();
+    expect(await seen('rule')).toMatchObject({
+      title: 'Home rule',
+      url: 'https://www.lihp.org/project/rule/',
+    });
+
+    // A saved listing that later fails a rule drops its old judge result but keeps its status.
+    await db
+      .update(listings)
+      .set({ applicationStatus: 'applied' })
+      .where(eq(listings.seenListingId, (await seen('saved')).id));
+    candidates = [candidate('saved', 'now over budget')];
+    await run();
+    const rejectedLater = await seen('saved');
+    expect(rejectedLater).toMatchObject({
+      disposition: 'rejected_hard_filter',
+      judgeScore: null,
+      judgeSummary: null,
+    });
+    const [listing] = await db
+      .select()
+      .from(listings)
+      .where(eq(listings.seenListingId, rejectedLater.id));
+    expect(listing?.applicationStatus).toBe('applied');
+
+    const recorded = JSON.stringify([
+      await db.select().from(seenListings).where(eq(seenListings.huntId, hunt.id)),
+      await db.select().from(pipelineRuns).where(eq(pipelineRuns.huntId, hunt.id)),
+    ]);
+    expect(recorded).not.toContain(String(income));
+    expect(recorded).not.toContain('annualGrossIncomeUsd');
   });
 
   it('skips concurrent overlapping worker invocations cleanly via pg_try_advisory_lock', async () => {

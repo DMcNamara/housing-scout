@@ -4,6 +4,7 @@ import {
   createDb,
   createPool,
   type Database,
+  desc,
   eq,
   houseHuntMembers,
   houseHunts,
@@ -482,6 +483,29 @@ describe('M5 manual ingest, listing feed, status & feedback integration', () => 
       expect(body2.listing.judgeTier).toBe('weak');
       expect(body2.listing.judgeScore).toBe(42);
     }
+
+    // Monitoring data (M8): the rejection and the override are both recorded.
+    const [seen] = await db
+      .select()
+      .from(seenListings)
+      .where(and(eq(seenListings.huntId, huntId), eq(seenListings.title, 'Westbury Room')));
+    expect(seen).toMatchObject({
+      url: null,
+      disposition: 'matched',
+      judgeScore: 42,
+      judgeSummary: 'Unusual deposit request and missing landlord details.',
+      extractedFeatures: makeFeatures(),
+    });
+    const runs = await db
+      .select()
+      .from(pipelineRuns)
+      .where(eq(pipelineRuns.huntId, huntId))
+      .orderBy(desc(pipelineRuns.id))
+      .limit(2);
+    expect(runs.map((run) => run.stats)).toMatchObject([
+      { rejectedJudge: 0, persistedWeak: 1, rejectionsByCode: {}, adapterTypes: ['manual'] },
+      { rejectedJudge: 1, persistedWeak: 0, rejectionsByCode: { JUDGE_REJECTED: 1 } },
+    ]);
 
     await app.close();
   });

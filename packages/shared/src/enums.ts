@@ -48,6 +48,24 @@ export const HARD_FILTER_RULE_CODES = [
 ] as const;
 export type HardFilterRuleCode = (typeof HARD_FILTER_RULE_CODES)[number];
 
+/** `rejectionsByCode` key covering every Stage 2 judge rejection. */
+export const JUDGE_REJECTED_CODE = 'JUDGE_REJECTED';
+
+/** `seen_listings.reject_reason` marker for a duplicate merged into another listing. */
+export const MERGED_CROSS_SOURCE_REASON = 'MERGED_CROSS_SOURCE';
+
+export const SEEN_LISTING_OUTCOMES = [
+  'saved',
+  'rejected_hard_filter',
+  'rejected_judge',
+  'merged',
+  'expired',
+] as const;
+export type SeenListingOutcome = (typeof SEEN_LISTING_OUTCOMES)[number];
+
+export const OPS_SUMMARY_WINDOWS = ['30d', 'all'] as const;
+export type OpsSummaryWindow = (typeof OPS_SUMMARY_WINDOWS)[number];
+
 export const APPLICATION_STATUSES = [
   'new',
   'interested',

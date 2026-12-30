@@ -14,7 +14,9 @@ import {
 import {
   type AdapterType,
   isValidCalendarDate,
+  JUDGE_REJECTED_CODE,
   localDeadlineToUtcDate,
+  MERGED_CROSS_SOURCE_REASON,
   type PipelineRunErrorDto,
   type PipelineRunStatsDto,
   type PipelineTokenUsageDto,
@@ -85,7 +87,10 @@ export type RunHuntIngestionResult =
   | { status: 'skipped_inactive'; huntId: string }
   | { status: 'completed'; run: CompletedPipelineRun; allSourcesFailed: boolean };
 
-function emptyStats(): PipelineRunStatsDto {
+/** Stats written by M8+ runs, where every breakdown key is always present. */
+type RecordedRunStats = Required<PipelineRunStatsDto>;
+
+function emptyStats(): RecordedRunStats {
   return {
     fetched: 0,
     skippedSeen: 0,
@@ -94,7 +99,15 @@ function emptyStats(): PipelineRunStatsDto {
     judged: 0,
     persistedStrong: 0,
     persistedPossible: 0,
+    rejectedJudge: 0,
+    persistedWeak: 0,
+    rejectionsByCode: {},
+    adapterTypes: [],
   };
+}
+
+function countRejection(stats: RecordedRunStats, code: string): void {
+  stats.rejectionsByCode[code] = (stats.rejectionsByCode[code] ?? 0) + 1;
 }
 
 function emptyTokenUsage(): PipelineTokenUsageDto {
@@ -255,6 +268,9 @@ export async function runHuntIngestion(
         }
 
         attemptedSources += 1;
+        if (!stats.adapterTypes.includes(source.adapterType)) {
+          stats.adapterTypes.push(source.adapterType);
+        }
         let sourceErrorCount = 0;
         let firstSourceError: string | null = null;
         let candidatesProcessed = 0;
@@ -324,7 +340,12 @@ export async function runHuntIngestion(
           if (existingSeen && existingSeen.contentHash === contentHash) {
             await db
               .update(seenListings)
-              .set({ lastSeenAt: candidateNow })
+              .set({
+                lastSeenAt: candidateNow,
+                // Fills rows recorded before snapshots existed; costs no LLM calls.
+                ...(existingSeen.title === null ? { title: candidate.title } : {}),
+                ...(existingSeen.url === null && candidate.url ? { url: candidate.url } : {}),
+              })
               .where(eq(seenListings.id, existingSeen.id));
             stats.skippedSeen += 1;
             candidatesProcessed += 1;
@@ -335,7 +356,7 @@ export async function runHuntIngestion(
           // merged duplicates whose text changed (so edits never spawn a second card).
           if (
             canonicalAddressHash !== null &&
-            (!existingSeen || existingSeen.rejectReason === 'MERGED_CROSS_SOURCE')
+            (!existingSeen || existingSeen.rejectReason === MERGED_CROSS_SOURCE_REASON)
           ) {
             try {
               const mergeConditions = [
@@ -355,6 +376,13 @@ export async function runHuntIngestion(
                 .limit(1);
 
               if (existingByAddress) {
+                const mergedSnapshot = {
+                  title: candidate.title,
+                  url: candidate.url ?? null,
+                  extractedFeatures: null,
+                  judgeScore: null,
+                  judgeSummary: null,
+                };
                 await db.transaction(async (tx) => {
                   if (candidate.url) {
                     const alreadyPresent =
@@ -383,7 +411,8 @@ export async function runHuntIngestion(
                       canonicalAddressHash,
                       contentHash,
                       disposition: 'matched',
-                      rejectReason: 'MERGED_CROSS_SOURCE',
+                      rejectReason: MERGED_CROSS_SOURCE_REASON,
+                      ...mergedSnapshot,
                       firstSeenAt: candidateNow,
                       lastSeenAt: candidateNow,
                     })
@@ -393,7 +422,8 @@ export async function runHuntIngestion(
                         canonicalAddressHash,
                         contentHash,
                         disposition: 'matched',
-                        rejectReason: 'MERGED_CROSS_SOURCE',
+                        rejectReason: MERGED_CROSS_SOURCE_REASON,
+                        ...mergedSnapshot,
                         lastSeenAt: candidateNow,
                       },
                     });
@@ -545,8 +575,13 @@ export async function runHuntIngestion(
 
           if (evalResult.disposition === 'rejected_hard_filter') {
             stats.rejectedHardFilter += 1;
+            countRejection(stats, evalResult.rejectRuleCode);
           } else {
             stats.judged += 1;
+            if (evalResult.disposition === 'rejected_judge') {
+              stats.rejectedJudge += 1;
+              countRejection(stats, JUDGE_REJECTED_CODE);
+            }
           }
 
           const rejectReason =
@@ -555,6 +590,16 @@ export async function runHuntIngestion(
               : evalResult.disposition === 'rejected_judge'
                 ? `JUDGE_SCORE_${evalResult.evaluation.score}`
                 : null;
+
+          const evaluation =
+            evalResult.disposition === 'rejected_hard_filter' ? null : evalResult.evaluation;
+          const snapshot = {
+            title: candidate.title,
+            url: candidate.url ?? null,
+            extractedFeatures: evalResult.extractedFeatures,
+            judgeScore: evaluation?.score ?? null,
+            judgeSummary: evaluation?.plainEnglishSummary ?? null,
+          };
 
           const wasPreviouslyClosed =
             existingSeen?.disposition === 'rejected_hard_filter' &&
@@ -572,6 +617,7 @@ export async function runHuntIngestion(
                   contentHash,
                   disposition: evalResult.disposition,
                   rejectReason,
+                  ...snapshot,
                   firstSeenAt: candidateNow,
                   lastSeenAt: candidateNow,
                 })
@@ -582,6 +628,7 @@ export async function runHuntIngestion(
                     contentHash,
                     disposition: evalResult.disposition,
                     rejectReason,
+                    ...snapshot,
                     lastSeenAt: candidateNow,
                   },
                 })
