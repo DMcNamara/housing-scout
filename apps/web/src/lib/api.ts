@@ -1,0 +1,166 @@
+import type {
+  AddMemberRequest,
+  AddMemberResponse,
+  ApiErrorEnvelope,
+  CreateHuntRequest,
+  DeleteMemberResponse,
+  HealthResponse,
+  HuntDetailResponse,
+  ListHuntsResponse,
+  PreviewPreferencesRequest,
+  PreviewPreferencesResponse,
+  UpdateHuntCriteriaRequest,
+  UpdateHuntCriteriaResponse,
+  UpdateHuntPreferencesRequest,
+  UpdateHuntPreferencesResponse,
+  UpdateMemberRequest,
+  UpdateMemberResponse,
+} from '@housing-scout/shared';
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly requestId?: string;
+
+  constructor(status: number, code: string, message: string, requestId?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.requestId = requestId;
+  }
+}
+
+async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const response = await fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+
+  if (!response.ok) {
+    let code = 'REQUEST_FAILED';
+    let message = 'Something went wrong. Please try again.';
+    let requestId: string | undefined;
+    try {
+      const payload = (await response.json()) as Partial<ApiErrorEnvelope>;
+      if (payload?.error) {
+        code = payload.error.code || code;
+        message = payload.error.message || message;
+        requestId = payload.error.requestId;
+      }
+    } catch {
+      // Keep fallback message when response is not JSON.
+    }
+    throw new ApiError(response.status, code, message, requestId);
+  }
+
+  return (await response.json()) as T;
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser | null> {
+  const response = await fetch('/api/me', { credentials: 'include' });
+  if (response.status === 401) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, 'ME_FAILED', 'Unable to verify sign-in status.');
+  }
+  const data = (await response.json()) as { user: AuthUser };
+  return data.user;
+}
+
+export function fetchHealth(): Promise<HealthResponse> {
+  return requestJson<HealthResponse>('/health');
+}
+
+export function listHunts(): Promise<ListHuntsResponse> {
+  return requestJson<ListHuntsResponse>('/api/hunts');
+}
+
+export function fetchHuntDetail(huntId: string): Promise<HuntDetailResponse> {
+  return requestJson<HuntDetailResponse>(`/api/hunts/${encodeURIComponent(huntId)}`);
+}
+
+export function previewPreferences(
+  body: PreviewPreferencesRequest,
+): Promise<PreviewPreferencesResponse> {
+  return requestJson<PreviewPreferencesResponse>('/api/hunts/preview-preferences', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function createHunt(body: CreateHuntRequest): Promise<HuntDetailResponse> {
+  return requestJson<HuntDetailResponse>('/api/hunts', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateHuntCriteria(
+  huntId: string,
+  body: UpdateHuntCriteriaRequest,
+): Promise<UpdateHuntCriteriaResponse> {
+  return requestJson<UpdateHuntCriteriaResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/criteria`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function updateHuntPreferences(
+  huntId: string,
+  body: UpdateHuntPreferencesRequest,
+): Promise<UpdateHuntPreferencesResponse> {
+  return requestJson<UpdateHuntPreferencesResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/preferences`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function addHuntMember(huntId: string, body: AddMemberRequest): Promise<AddMemberResponse> {
+  return requestJson<AddMemberResponse>(`/api/hunts/${encodeURIComponent(huntId)}/members`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateHuntMember(
+  huntId: string,
+  memberId: string,
+  body: UpdateMemberRequest,
+): Promise<UpdateMemberResponse> {
+  return requestJson<UpdateMemberResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/members/${encodeURIComponent(memberId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function deleteHuntMember(huntId: string, memberId: string): Promise<DeleteMemberResponse> {
+  return requestJson<DeleteMemberResponse>(
+    `/api/hunts/${encodeURIComponent(huntId)}/members/${encodeURIComponent(memberId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}

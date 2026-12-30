@@ -1,3 +1,4 @@
+import { OpenTelemetry } from '@ai-sdk/otel';
 import { FastifyOtelInstrumentation } from '@fastify/otel';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
@@ -9,6 +10,7 @@ import {
   type SpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
 import * as Sentry from '@sentry/node';
+import { registerTelemetry } from 'ai';
 import { redactTokenFromUrl, TokenScrubbingSpanProcessor } from './telemetry/scrub.js';
 
 function isHealthCheckUrl(url: string | undefined): boolean {
@@ -63,6 +65,7 @@ const sdk = new NodeSDK({
 });
 
 sdk.start();
+registerTelemetry(new OpenTelemetry());
 
 const sentryDsn = process.env.SENTRY_DSN?.trim();
 if (sentryDsn) {

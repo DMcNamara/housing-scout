@@ -17,10 +17,37 @@
     line-height: 1.6;
     color: var(--color-ink);
     background-color: var(--color-surface);
+    scroll-padding-block: 5rem;
+  }
+
+  input,
+  textarea,
+  select {
+    font: inherit;
+    font-size: max(1rem, 1em);
   }
 }
 
 .tap-target {
   min-height: 48px;
   min-width: 48px;
+}
+
+@media (pointer: coarse) {
+  .tap-target {
+    min-height: 52px;
+    min-width: 52px;
+  }
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
 }

@@ -5,3 +5,9 @@ packages:
 allowBuilds:
   esbuild: true
   protobufjs: false
+
+minimumReleaseAgeExclude:
+  - "@ai-sdk/gateway@4.0.183"
+  - "@ai-sdk/google@4.0.150"
+  - "@ai-sdk/otel@1.0.214"
+  - ai@7.1.23
