@@ -1,19 +1,27 @@
-import type { HealthResponse } from '@housing-scout/shared';
-import { useEffect, useState } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { RouterProvider } from '@tanstack/react-router';
+import { useEffect, useMemo, useState } from 'react';
 import { LoginPage } from './components/LoginPage.js';
+import { type AuthUser, fetchCurrentUser } from './lib/api.js';
 import { authClient } from './lib/auth-client.js';
-
-interface AuthUser {
-  id: string;
-  name: string;
-  email: string;
-}
+import { createAppRouter } from './router.js';
 
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
+
+  const queryClient = useMemo(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            staleTime: 30_000,
+            retry: 1,
+          },
+        },
+      }),
+    [],
+  );
 
   const isLoginPath = typeof window !== 'undefined' && window.location.pathname === '/login';
   const urlError =
@@ -21,15 +29,9 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/me', { credentials: 'include' })
-      .then(async (res) => {
-        if (!active) return;
-        if (res.ok) {
-          const data = (await res.json()) as { user: AuthUser };
-          setUser(data.user);
-        } else {
-          setUser(null);
-        }
+    fetchCurrentUser()
+      .then((found) => {
+        if (active) setUser(found);
       })
       .catch(() => {
         if (active) setUser(null);
@@ -38,19 +40,23 @@ export function App() {
         if (active) setAuthChecked(true);
       });
 
-    fetch('/health')
-      .then(async (res) => {
-        const data = (await res.json()) as HealthResponse;
-        if (active) setHealth(data);
-      })
-      .catch(() => {
-        if (active) setHealthError('Unable to reach server status.');
-      });
-
     return () => {
       active = false;
     };
   }, []);
+
+  const router = useMemo(() => {
+    if (!user) return null;
+    return createAppRouter({
+      user,
+      onSignOut: () => {
+        void authClient.signOut().then(() => {
+          queryClient.clear();
+          setUser(null);
+        });
+      },
+    });
+  }, [user, queryClient]);
 
   if (!authChecked) {
     return (
@@ -60,45 +66,13 @@ export function App() {
     );
   }
 
-  if (isLoginPath || !user) {
+  if (isLoginPath || !user || !router) {
     return <LoginPage errorCode={urlError} />;
   }
 
   return (
-    <main className="mx-auto max-w-2xl px-6 py-12">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-4xl font-bold tracking-tight text-stone-950">Housing Scout</h1>
-        <button
-          type="button"
-          onClick={() => {
-            void authClient.signOut().then(() => {
-              setUser(null);
-            });
-          }}
-          className="tap-target rounded-xl border-2 border-stone-700 bg-white px-5 py-2 text-lg font-semibold text-stone-950 hover:bg-stone-100 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
-        >
-          Sign Out
-        </button>
-      </div>
-      <p className="mt-4 max-w-[65ch] text-lg text-stone-900">
-        Signed in as <strong>{user.email}</strong>. Affordable rental apartments, senior lotteries,
-        and open waitlists organized in plain English.
-      </p>
-      <section
-        aria-live="polite"
-        className="mt-8 rounded-xl border-2 border-stone-300 bg-white p-6"
-      >
-        <h2 className="text-xl font-semibold text-stone-950">System Status</h2>
-        {healthError ? (
-          <p className="mt-2 text-lg font-medium text-red-900">{healthError}</p>
-        ) : health ? (
-          <p className="mt-2 text-lg font-medium text-emerald-900">
-            Service: {health.status} — Database: {health.database}
-          </p>
-        ) : (
-          <p className="mt-2 text-lg text-stone-800">Checking system status…</p>
-        )}
-      </section>
-    </main>
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
   );
 }

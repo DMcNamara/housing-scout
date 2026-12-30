@@ -2,21 +2,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
+import type { Database } from '@housing-scout/db';
+import type { SynthesizePreferencesFn } from '@housing-scout/pipeline';
 import { HealthResponseSchema } from '@housing-scout/shared';
 import * as Sentry from '@sentry/node';
 import { fromNodeHeaders } from 'better-auth/node';
 import Fastify, { type FastifyInstance } from 'fastify';
 import {
+  hasZodFastifySchemaValidationErrors,
   serializerCompiler,
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import type { AuthInstance } from './auth.js';
+import type { EmailSender } from './email/sender.js';
+import { sendApiError } from './http/errors.js';
+import { createRequireAuth } from './middleware/auth.js';
+import { registerHuntRoutes } from './routes/hunts.js';
+import { registerMemberRoutes } from './routes/members.js';
 import { redactTokenFromUrl } from './telemetry/scrub.js';
 
 export interface BuildAppOptions {
   checkHealth: () => Promise<boolean>;
   auth?: AuthInstance;
+  db?: Database;
+  emailSender?: EmailSender;
+  synthesizePreferences?: SynthesizePreferencesFn;
+  appBaseUrl?: string;
   staticDistDir?: string;
   logger?: boolean;
 }
@@ -48,7 +60,45 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     allowedHeaders: ['Content-Type', 'Authorization', 'traceparent', 'sentry-trace', 'baggage'],
   });
 
-  Sentry.setupFastifyErrorHandler(app);
+  app.setErrorHandler((error, request, reply) => {
+    const errWithCode = error as { code?: string; statusCode?: number; message?: string };
+    if (hasZodFastifySchemaValidationErrors(error) || errWithCode.code === 'FST_ERR_VALIDATION') {
+      return sendApiError(
+        reply,
+        400,
+        'VALIDATION_ERROR',
+        errWithCode.message || 'Invalid request input.',
+        request.id,
+      );
+    }
+
+    const statusCode =
+      typeof errWithCode.statusCode === 'number' &&
+      errWithCode.statusCode >= 400 &&
+      errWithCode.statusCode < 600
+        ? errWithCode.statusCode
+        : 500;
+
+    if (statusCode >= 500) {
+      request.log.error({ err: error }, 'Unhandled API error');
+      Sentry.captureException(error);
+      return sendApiError(
+        reply,
+        statusCode,
+        'INTERNAL_ERROR',
+        'Something went wrong on our server. Please try again.',
+        request.id,
+      );
+    }
+
+    return sendApiError(
+      reply,
+      statusCode,
+      errWithCode.code ?? 'REQUEST_ERROR',
+      errWithCode.message || 'Request failed.',
+      request.id,
+    );
+  });
 
   app.route({
     method: 'GET',
@@ -70,6 +120,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   if (options.auth) {
     const auth = options.auth;
+    const requireAuth = createRequireAuth(auth);
 
     app.route({
       method: ['GET', 'POST'],
@@ -109,22 +160,25 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     app.route({
       method: 'GET',
       url: '/api/me',
+      preValidation: [requireAuth],
       async handler(request, reply) {
-        const session = await auth.api.getSession({
-          headers: fromNodeHeaders(request.headers),
-        });
-        if (!session) {
-          return reply.code(401).send({
-            error: {
-              code: 'UNAUTHORIZED',
-              message: 'Sign in required.',
-              requestId: request.id,
-            },
-          });
-        }
-        return reply.code(200).send({ user: session.user });
+        return reply.code(200).send({ user: request.authUser });
       },
     });
+
+    if (options.db) {
+      registerHuntRoutes(app, {
+        db: options.db,
+        requireAuth,
+        synthesizePreferences: options.synthesizePreferences,
+      });
+      registerMemberRoutes(app, {
+        db: options.db,
+        requireAuth,
+        emailSender: options.emailSender,
+        appBaseUrl: options.appBaseUrl,
+      });
+    }
   }
 
   if (options.staticDistDir && fs.existsSync(options.staticDistDir)) {
@@ -144,13 +198,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         url === '/health' ||
         url.startsWith('/health?')
       ) {
-        return reply.code(404).send({
-          error: {
-            code: 'NOT_FOUND',
-            message: 'Route not found.',
-            requestId: req.id,
-          },
-        });
+        return sendApiError(reply, 404, 'NOT_FOUND', 'Route not found.', req.id);
       }
       return reply.sendFile('index.html');
     });

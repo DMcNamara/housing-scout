@@ -50,10 +50,10 @@ flowchart TD
 
 ## M3 — Hunt Setup Wizard, RBAC & Preferences Synthesis
 
-- [ ] Implement `requireHuntRole('viewer' | 'editor' | 'owner')` Fastify guard and income-redaction response serializer (hiding `annualGrossIncomeUsd` from non-owners).
-- [ ] Implement deterministic TypeScript `compileRenderedPrompt(preferencesDoc)` helper and Vercel AI SDK wrapper (`@ai-sdk/google` + `@ai-sdk/otel`, `generateText({ output: Output.object({ schema }) })`, `recordInputs: false` default) using `LLM_MODEL_REASONING` (`gemini-helium`).
-- [ ] Implement `POST /api/hunts/preview-preferences`, `POST /api/hunts`, `GET /api/hunts`, `GET /api/hunts/:huntId`, `PATCH /api/hunts/:huntId/criteria`, `PATCH /api/hunts/:huntId/preferences`, and collaborator allowlist endpoints (`POST /api/hunts/:huntId/members`, `PATCH/DELETE /api/hunts/:huntId/members/:memberId`), auto-provisioning `lihp` and `manual` sources.
-- [ ] Build 3-Step Hunt Setup Wizard (Structured Criteria -> Free-Form Goals with OS keyboard mic tip -> Preferences Review/Edit), `/hunts/:huntId/preferences` owner editor, and Collaborators Allowlist UI.
+- [x] Implement `requireHuntRole('viewer' | 'editor' | 'owner')` Fastify guard and income-redaction response serializer (hiding `annualGrossIncomeUsd` from non-owners).
+- [x] Implement deterministic TypeScript `compileRenderedPrompt(preferencesDoc)` helper and Vercel AI SDK wrapper (`@ai-sdk/google` + `@ai-sdk/otel`, `generateText({ output: Output.object({ schema }) })`, `recordInputs: false` default) using `LLM_MODEL_REASONING` (`gemini-helium`).
+- [x] Implement `POST /api/hunts/preview-preferences`, `POST /api/hunts`, `GET /api/hunts`, `GET /api/hunts/:huntId`, `PATCH /api/hunts/:huntId/criteria`, `PATCH /api/hunts/:huntId/preferences`, and collaborator allowlist endpoints (`POST /api/hunts/:huntId/members`, `PATCH/DELETE /api/hunts/:huntId/members/:memberId`), auto-provisioning `lihp` and `manual` sources.
+- [x] Build 3-Step Hunt Setup Wizard (Structured Criteria -> Free-Form Goals with OS keyboard mic tip -> Preferences Review/Edit), `/hunts/:huntId/preferences` owner editor, and Collaborators Allowlist UI.
 
 **M3 Verification Gate:**
 - Unit test proves `annualGrossIncomeUsd` is stripped from the prompt payload before calling `gemini-helium`.

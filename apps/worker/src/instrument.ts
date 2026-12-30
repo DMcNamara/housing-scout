@@ -1,3 +1,4 @@
+import { OpenTelemetry } from '@ai-sdk/otel';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { NodeSDK } from '@opentelemetry/sdk-node';
@@ -8,6 +9,7 @@ import {
   type SpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
 import * as Sentry from '@sentry/node';
+import { registerTelemetry } from 'ai';
 
 function resolveSpanExporter(): SpanExporter | null {
   const sentryDsn = process.env.SENTRY_DSN?.trim();
@@ -43,6 +45,7 @@ const sdk = new NodeSDK({
 });
 
 sdk.start();
+registerTelemetry(new OpenTelemetry());
 
 const sentryDsn = process.env.SENTRY_DSN?.trim();
 if (sentryDsn) {

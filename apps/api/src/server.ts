@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { checkDbHealth, createDb, createPool } from '@housing-scout/db';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
+import { createEmailSender } from './email/sender.js';
 import { shutdownTelemetry } from './instrument.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -27,6 +28,9 @@ const auth = createAuth({
 const app = await buildApp({
   checkHealth: () => checkDbHealth(db),
   auth,
+  db,
+  emailSender: createEmailSender(),
+  appBaseUrl: process.env.WEB_APP_URL ?? BETTER_AUTH_URL,
   staticDistDir: STATIC_DIST_DIR,
   logger: true,
 });
