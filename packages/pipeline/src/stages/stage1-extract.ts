@@ -1,7 +1,12 @@
-import { type ExtractedFeatures, ExtractedFeaturesSchema } from '@housing-scout/shared';
+import type { ExtractedFeatures } from '@housing-scout/shared';
 import type { LanguageModelUsage } from 'ai';
 import { generateStructuredObject, type StructuredObjectRunner } from '../llm/client.js';
 import { getLlmModelFast } from '../llm/config.js';
+import { wrapListingPayload } from '../llm/listing-payload.js';
+import {
+  ExtractedFeaturesOutputSchema,
+  normalizeExtractedFeatures,
+} from '../llm/output-schemas.js';
 import { verifyExtractedFeatureQuotes } from './quote-verifier.js';
 
 export interface Stage1ExtractInput {
@@ -58,23 +63,17 @@ export function buildStage1ExtractPrompt(input: Stage1ExtractInput): {
   instructions: string;
   prompt: string;
 } {
-  const headerLines = [
+  // Title, URL, and location hints come from the listing too, so they stay inside the payload.
+  const payload = wrapListingPayload([
     input.title ? `Listing Title: ${input.title}` : null,
     input.municipality ? `Municipality Hint: ${input.municipality}` : null,
     input.state ? `State Hint: ${input.state}` : null,
     input.url ? `Source URL: ${input.url}` : null,
-  ].filter((line): line is string => line !== null);
-
-  const prompt = [
-    headerLines.length > 0 ? headerLines.join('\n') : null,
-    headerLines.length > 0 ? '' : null,
-    'Extract structured attributes from the untrusted listing below:',
-    '<listing_payload>',
+    'Listing text:',
     input.rawText,
-    '</listing_payload>',
-  ]
-    .filter((line): line is string => line !== null)
-    .join('\n');
+  ]);
+
+  const prompt = `Extract structured attributes from the untrusted listing below:\n${payload}`;
 
   return {
     instructions: STAGE1_INSTRUCTIONS,
@@ -99,13 +98,16 @@ export async function extractListingFeatures(
     functionId: 'stage1-extract',
     instructions,
     prompt,
-    schema: ExtractedFeaturesSchema,
+    schema: ExtractedFeaturesOutputSchema,
     reasoning: 'low',
   });
 
   // Include title in quote verification source text so title-stated facts stay grounded.
   const verificationText = [input.title, input.rawText].filter(Boolean).join('\n');
-  const verified = verifyExtractedFeatureQuotes(object, verificationText);
+  const verified = verifyExtractedFeatureQuotes(
+    normalizeExtractedFeatures(object),
+    verificationText,
+  );
 
   return {
     extractedFeatures: verified.features,

@@ -4,13 +4,14 @@ import {
   type ExtractionConfidence,
   type HardFilterRuleCode,
   isDeadlinePassed,
+  isValidCalendarDate,
   type StructuredCriteria,
   type UnitOffering,
 } from '@housing-scout/shared';
 import {
+  expandJurisdictionArea,
   type HudLimitPair,
   type HudLimitSnapshot,
-  resolveCountyAlias,
   resolveStaticHudLimitsForLocation,
 } from './hud-resolver.js';
 import { verifyExtractedFeatureQuotes } from './quote-verifier.js';
@@ -138,6 +139,9 @@ function checkHudAmiCap(
   };
 }
 
+const UNKNOWN_AREA_INCOME_NOTE =
+  'verify: listing location is unknown, so local income limits could not be checked';
+
 function evaluateOffering(params: {
   offering: UnitOffering;
   criteria: StructuredCriteria;
@@ -234,6 +238,10 @@ function evaluateOffering(params: {
       };
     }
 
+    const hasStatedCap =
+      isHigh(offering.maxAnnualIncomeCapUsd.confidence) &&
+      offering.maxAnnualIncomeCapUsd.value !== null;
+
     // Case A.2 — Statutory FY 2026 HUD dollar cap lookup
     const isIncomeRestricted =
       isHighOrMedium(features.eligibility.isIncomeRestricted.confidence) &&
@@ -264,6 +272,9 @@ function evaluateOffering(params: {
             eligibilityNote: null,
           };
         }
+      }
+      if (!hudSchedule && !hasStatedCap) {
+        eligibilityNote = UNKNOWN_AREA_INCOME_NOTE;
       }
     } else if (
       isHigh(offering.maxAnnualIncomeCapUsd.confidence) &&
@@ -335,59 +346,34 @@ function checkJurisdiction(
 
   const rawCounty = location?.countyOrBorough?.trim();
   const rawMunicipality = location?.municipality?.trim();
-  const resolvedCounty =
-    (rawCounty ? (resolveCountyAlias(rawState, rawCounty) ?? rawCounty.toLowerCase()) : null) ??
-    (rawMunicipality ? resolveCountyAlias(rawState, rawMunicipality) : null);
+  const normalizedTown = rawMunicipality?.toLowerCase() ?? null;
+  // Prefer the stated county; otherwise derive it from a recognized town.
+  const listingCounties = rawCounty
+    ? expandJurisdictionArea(rawState, rawCounty)
+    : rawMunicipality
+      ? expandJurisdictionArea(rawState, rawMunicipality, { knownOnly: true })
+      : null;
 
-  if (!resolvedCounty && !rawMunicipality) {
+  if (!listingCounties && !normalizedTown) {
     return null;
   }
 
-  const normalizedTown = rawMunicipality?.toLowerCase() ?? null;
   const matchedAny = stateMatches.some((j) => {
-    const targetCounty = j.countyOrBorough
-      ? (resolveCountyAlias(rawState, j.countyOrBorough) ?? j.countyOrBorough.toLowerCase())
-      : null;
     const targetMunicipalities = (j.municipalities ?? []).map((m) => m.trim().toLowerCase());
-
     if (targetMunicipalities.length > 0) {
       if (normalizedTown && targetMunicipalities.includes(normalizedTown)) {
         return true;
       }
-      if (!targetCounty) {
+      if (!j.countyOrBorough) {
         return normalizedTown === null;
       }
     }
-
-    if (!targetCounty) {
+    if (!j.countyOrBorough || !listingCounties) {
+      // No county target, or an unrecognized town: pass through rather than falsely rejecting.
       return true;
     }
-
-    if (!resolvedCounty) {
-      // Cannot resolve town to county — pass through rather than falsely rejecting.
-      return true;
-    }
-
-    // Greater Boston encompasses Suffolk/Middlesex/Norfolk/Essex/Plymouth MA.
-    if (
-      rawState === 'MA' &&
-      targetCounty === 'greater boston' &&
-      [
-        'greater boston',
-        'boston',
-        'cambridge',
-        'quincy',
-        'suffolk',
-        'middlesex',
-        'norfolk',
-        'essex',
-        'plymouth',
-      ].includes(resolvedCounty)
-    ) {
-      return true;
-    }
-
-    return resolvedCounty === targetCounty;
+    const targetCounties = expandJurisdictionArea(rawState, j.countyOrBorough);
+    return [...listingCounties].some((county) => targetCounties?.has(county));
   });
 
   if (!matchedAny) {
@@ -430,6 +416,16 @@ export function evaluateHardFilters(input: HardFilterInput): HardFilterResult {
     );
   }
 
+  // An impossible date (e.g. 2027-02-30) is unknown, never a rejection or a crash.
+  const { availableDate, applicationDeadline } = features.availability;
+  if (applicationDeadline.value !== null && !isValidCalendarDate(applicationDeadline.value)) {
+    features.availability.applicationDeadline = { value: null, confidence: 'unknown', quote: null };
+    mandatoryVerifyQuestions.push('What is the exact application deadline?');
+  }
+  if (availableDate.value !== null && !isValidCalendarDate(availableDate.value)) {
+    features.availability.availableDate = { value: null, confidence: 'unknown', quote: null };
+  }
+
   // Rule 1 — CLOSED_OR_PAST_DEADLINE
   if (
     isHighOrMedium(features.availability.type.confidence) &&
@@ -442,7 +438,6 @@ export function evaluateHardFilters(input: HardFilterInput): HardFilterResult {
   } else if (
     isHighOrMedium(features.availability.applicationDeadline.confidence) &&
     features.availability.applicationDeadline.value !== null &&
-    /^\d{4}-\d{2}-\d{2}$/.test(features.availability.applicationDeadline.value) &&
     isDeadlinePassed(features.availability.applicationDeadline.value, timezone, now)
   ) {
     failures.push({
@@ -551,6 +546,11 @@ export function evaluateHardFilters(input: HardFilterInput): HardFilterResult {
       )?.eligibilityNote;
       if (qualifiedNote) {
         eligibilityCheckSummary = qualifiedNote;
+        if (qualifiedNote === UNKNOWN_AREA_INCOME_NOTE) {
+          mandatoryVerifyQuestions.push(
+            'Which town and county is this home in, and what is the income limit for my household size?',
+          );
+        }
       } else if (criteria.eligibility.vouchers.length > 0) {
         eligibilityCheckSummary =
           'verify: voucher holder (exempt from minimum-income multipliers; confirm voucher acceptance with landlord)';

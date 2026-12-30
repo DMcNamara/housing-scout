@@ -168,7 +168,7 @@ export const JudgeEvaluationSchema = z.object({
   score: z.number().int().min(0).max(100),
   tier: z.enum(JUDGE_TIERS),
   plainEnglishSummary: z.string().min(1).max(400),
-  pros: z.array(z.string().min(1).max(200)).min(1).max(5),
+  pros: z.array(z.string().min(1).max(200)).max(5),
   cons: z.array(z.string().min(1).max(200)).max(5),
   verifyWithLandlord: z.array(z.string().min(1).max(240)).max(4),
   shouldPersist: z.boolean(),

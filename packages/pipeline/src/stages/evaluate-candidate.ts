@@ -4,7 +4,9 @@ import type {
   JudgeEvaluation,
   StructuredCriteria,
 } from '@housing-scout/shared';
+import { type LanguageModelUsage, NoObjectGeneratedError } from 'ai';
 import type { StructuredObjectRunner } from '../llm/client.js';
+import { getLlmModelFast, getLlmModelReasoning } from '../llm/config.js';
 import { estimateLlmCostUsd, isMonthlyBudgetExceeded, LlmBudgetExceededError } from './budget.js';
 import {
   evaluateHardFilters,
@@ -82,6 +84,56 @@ export interface EvaluateCandidateDeps {
   reasoningModelId?: string;
 }
 
+/** Thrown when an LLM stage fails; carries the tokens already paid for so callers can record them. */
+export class CandidateEvaluationError extends Error {
+  readonly stage: 'stage1' | 'stage2';
+  readonly tokenTotals: PipelineTokenTotals;
+
+  constructor(stage: 'stage1' | 'stage2', tokenTotals: PipelineTokenTotals, cause: unknown) {
+    super(`Candidate evaluation failed during ${stage}.`, { cause });
+    this.name = 'CandidateEvaluationError';
+    this.stage = stage;
+    this.tokenTotals = tokenTotals;
+  }
+}
+
+function addStageUsage(
+  totals: PipelineTokenTotals,
+  stage: 'stage1' | 'stage2',
+  modelId: string,
+  usage: LanguageModelUsage,
+): void {
+  const inputTokens = usage.inputTokens ?? 0;
+  const outputTokens = usage.outputTokens ?? 0;
+  const estimatedCostUsd = estimateLlmCostUsd(modelId, usage);
+  totals.promptTokens += inputTokens;
+  totals.completionTokens += outputTokens;
+  totals.estimatedCostUsd = Number((totals.estimatedCostUsd + estimatedCostUsd).toFixed(6));
+  totals.byStage[stage] = { modelId, inputTokens, outputTokens, estimatedCostUsd };
+}
+
+/** Runs one LLM stage, adding its usage to `totals` whether it succeeds or returns unusable output. */
+async function runStage<T extends { usage: LanguageModelUsage; modelId: string }>(
+  stage: 'stage1' | 'stage2',
+  totals: PipelineTokenTotals,
+  modelId: string,
+  call: () => Promise<T>,
+): Promise<T> {
+  try {
+    const result = await call();
+    addStageUsage(totals, stage, result.modelId, result.usage);
+    return result;
+  } catch (err) {
+    if (err instanceof LlmBudgetExceededError) {
+      throw err;
+    }
+    if (NoObjectGeneratedError.isInstance(err) && err.usage) {
+      addStageUsage(totals, stage, modelId, err.usage);
+    }
+    throw new CandidateEvaluationError(stage, totals, err);
+  }
+}
+
 /**
  * Composes budget check -> Stage 1 Extract -> Quote Verify -> Deterministic Hard Filter Gate
  * -> Stage 2 Judge into a single pipeline evaluation call.
@@ -97,31 +149,26 @@ export async function evaluateCandidate(
     throw new LlmBudgetExceededError(input.budgetStatus.spentUsd, input.budgetStatus.budgetUsd);
   }
 
-  const stage1 = await extractListingFeatures(
-    {
-      title: input.title,
-      url: input.url,
-      municipality: input.location?.municipality ?? undefined,
-      state: input.location?.state ?? undefined,
-      rawText: input.rawText,
-    },
-    { runner: deps.runner, modelId: deps.fastModelId },
-  );
-
-  const stage1Cost = estimateLlmCostUsd(stage1.modelId, stage1.usage);
   const tokenTotals: PipelineTokenTotals = {
-    promptTokens: stage1.usage.inputTokens ?? 0,
-    completionTokens: stage1.usage.outputTokens ?? 0,
-    estimatedCostUsd: stage1Cost,
-    byStage: {
-      stage1: {
-        modelId: stage1.modelId,
-        inputTokens: stage1.usage.inputTokens ?? 0,
-        outputTokens: stage1.usage.outputTokens ?? 0,
-        estimatedCostUsd: stage1Cost,
-      },
-    },
+    promptTokens: 0,
+    completionTokens: 0,
+    estimatedCostUsd: 0,
+    byStage: {},
   };
+
+  const fastModelId = deps.fastModelId ?? getLlmModelFast();
+  const stage1 = await runStage('stage1', tokenTotals, fastModelId, () =>
+    extractListingFeatures(
+      {
+        title: input.title,
+        url: input.url,
+        municipality: input.location?.municipality ?? undefined,
+        state: input.location?.state ?? undefined,
+        rawText: input.rawText,
+      },
+      { runner: deps.runner, modelId: fastModelId },
+    ),
+  );
 
   const hardFilter = evaluateHardFilters({
     criteria: input.criteria,
@@ -144,33 +191,25 @@ export async function evaluateCandidate(
     };
   }
 
-  const stage2 = await judgeListing(
-    {
-      structuredCriteria: input.criteria,
-      eligibilityCheckSummary: hardFilter.passed
-        ? hardFilter.eligibilityCheckSummary
-        : `override_warning: user forced persistence despite hard filter (${hardFilter.rejectRuleCode}: ${hardFilter.rejectReason})`,
-      renderedPrompt: input.renderedPrompt,
-      extractedFeatures: hardFilter.verifiedFeatures,
-      rawText: input.rawText,
-      title: input.title,
-      url: input.url,
-      mandatoryVerifyQuestions: hardFilter.mandatoryVerifyQuestions,
-      budgetStatus: input.budgetStatus,
-    },
-    { runner: deps.runner, modelId: deps.reasoningModelId },
+  const reasoningModelId = deps.reasoningModelId ?? getLlmModelReasoning();
+  const stage2 = await runStage('stage2', tokenTotals, reasoningModelId, () =>
+    judgeListing(
+      {
+        structuredCriteria: input.criteria,
+        eligibilityCheckSummary: hardFilter.passed
+          ? hardFilter.eligibilityCheckSummary
+          : `override_warning: user forced persistence despite hard filter (${hardFilter.rejectRuleCode}: ${hardFilter.rejectReason})`,
+        renderedPrompt: input.renderedPrompt,
+        extractedFeatures: hardFilter.verifiedFeatures,
+        rawText: input.rawText,
+        title: input.title,
+        url: input.url,
+        mandatoryVerifyQuestions: hardFilter.mandatoryVerifyQuestions,
+        budgetStatus: input.budgetStatus,
+      },
+      { runner: deps.runner, modelId: reasoningModelId },
+    ),
   );
-
-  const stage2Cost = estimateLlmCostUsd(stage2.modelId, stage2.usage);
-  tokenTotals.promptTokens += stage2.usage.inputTokens ?? 0;
-  tokenTotals.completionTokens += stage2.usage.outputTokens ?? 0;
-  tokenTotals.estimatedCostUsd = Number((tokenTotals.estimatedCostUsd + stage2Cost).toFixed(6));
-  tokenTotals.byStage.stage2 = {
-    modelId: stage2.modelId,
-    inputTokens: stage2.usage.inputTokens ?? 0,
-    outputTokens: stage2.usage.outputTokens ?? 0,
-    estimatedCostUsd: stage2Cost,
-  };
 
   if (!stage2.evaluation.shouldPersist || stage2.evaluation.tier === 'weak') {
     return {

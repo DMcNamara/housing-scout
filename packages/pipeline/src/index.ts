@@ -1,12 +1,15 @@
 export const PIPELINE_PACKAGE_VERSION = '0.1.0';
 export * from './llm/client.js';
 export * from './llm/config.js';
+export * from './llm/listing-payload.js';
+export * from './llm/output-schemas.js';
 export * from './llm/synthesize-preferences.js';
 export * from './net/ssrf-fetch.js';
 export * from './stages/budget.js';
 export * from './stages/evaluate-candidate.js';
 export * from './stages/hard-filter.js';
 export * from './stages/hud-resolver.js';
+export * from './stages/listing-location.js';
 export * from './stages/quote-verifier.js';
 export * from './stages/stage1-extract.js';
 export * from './stages/stage2-judge.js';

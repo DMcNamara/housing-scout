@@ -11,6 +11,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { axe } from 'vitest-axe';
+import { ListingCard } from '../components/ListingCard.js';
 import { HuntOverviewPage } from '../pages/HuntOverviewPage.js';
 
 vi.mock('@tanstack/react-router', () => ({
@@ -459,5 +460,97 @@ describe('HuntOverviewPage M5 Triage Feed & Add a Listing drawer (specs/07 §2.3
 
     const axeResults = await axe(container);
     expect(axeResults.violations).toHaveLength(0);
+  });
+});
+
+describe('ListingCard confidence, dates & status (specs/07 §2.3)', () => {
+  const cardId = '01950000-0000-7000-8000-000000000903';
+  const noop = async () => undefined;
+  const renderCard = (listing: ListingCardDto) => (
+    <ListingCard
+      listing={listing}
+      huntTimezone="America/New_York"
+      canEdit
+      onSubmitFeedback={noop}
+      onUpdateStatus={noop}
+    />
+  );
+  const low = <T,>(value: T) => ({ value, confidence: 'low' as const, quote: null });
+
+  it('never presents low-confidence values as facts', () => {
+    const base = makeListing(cardId, 'Unverified Home', { applicationDeadline: null });
+    const f = base.extractedFeatures;
+    render(
+      renderCard({
+        ...base,
+        extractedFeatures: {
+          ...f,
+          unitOfferings: f.unitOfferings.map((o) => ({ ...o, monthlyRent: low(1250) })),
+          hasParking: low(true),
+          contactPhone: low('516-555-0199'),
+          accessibility: {
+            ...f.accessibility,
+            hasElevator: low(true),
+            stepFreeEntrance: low(true),
+          },
+          availability: { ...f.availability, applicationDeadline: low('2027-01-15') },
+        },
+      }),
+    );
+    expect(screen.queryByText('$1,250/month')).toBeNull();
+    expect(screen.queryByText('Parking available')).toBeNull();
+    expect(screen.getByText('Confirm stairs/elevator')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Call/ })).toBeNull();
+    expect(screen.queryByText(/Application Deadline:/)).toBeNull();
+    expect(screen.getByText(/Possible Deadline: Friday, Jan 15, 2027/)).toBeTruthy();
+    expect(screen.getByText('Please confirm this date with the landlord.')).toBeTruthy();
+  });
+
+  it('renders without a deadline banner when the date is impossible', () => {
+    const base = makeListing(cardId, 'Bad Date Home', { applicationDeadline: null });
+    base.extractedFeatures.availability.applicationDeadline = {
+      value: '2027-02-30',
+      confidence: 'high',
+      quote: 'Feb 30',
+    };
+    render(renderCard(base));
+    expect(screen.getByText('Bad Date Home')).toBeTruthy();
+    expect(screen.queryByText(/Deadline:/)).toBeNull();
+  });
+
+  it('keeps the status dropdown in step after a vote changes the status', () => {
+    const { rerender } = render(
+      renderCard(makeListing(cardId, 'Home', { applicationStatus: 'interested' })),
+    );
+    rerender(renderCard(makeListing(cardId, 'Home', { applicationStatus: 'reviewing' })));
+    expect((screen.getByLabelText('Change status') as HTMLSelectElement).value).toBe('reviewing');
+    expect(
+      (screen.getByRole('button', { name: 'Update Status for Home' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('shows an error when loading more listings fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input), 'http://localhost:3000');
+      if (url.pathname === `/api/hunts/${huntId}`) {
+        return new Response(JSON.stringify(makeDetail('viewer')), { status: 200 });
+      }
+      if (url.searchParams.get('cursor')) {
+        return new Response('{}', { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({
+          listings: [makeListing(cardId, 'First Page Home')],
+          nextCursor: 'next',
+          tabCounts: { needsReview: 2, interested: 0, appliedWaitlisted: 0, passed: 0 },
+        }),
+        { status: 200 },
+      );
+    });
+    renderWithQuery(<HuntOverviewPage huntId={huntId} currentUserId={viewerUserId} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Load More Listings' }));
+    expect(await screen.findByText(/could not load more listings/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Load More Listings' })).toBeTruthy();
   });
 });

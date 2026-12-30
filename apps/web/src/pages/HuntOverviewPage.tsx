@@ -90,6 +90,7 @@ export function HuntOverviewPage({ huntId, currentUserId }: HuntOverviewPageProp
     cursor: string | null;
   }>({ key: '', items: [], cursor: null });
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreFailedKey, setLoadMoreFailedKey] = useState<string | null>(null);
 
   const feedQueryKey = `${huntId}:${activeTab}:${tierFilter}`;
   const extraPages = extraState.key === feedQueryKey ? extraState.items : [];
@@ -206,6 +207,7 @@ export function HuntOverviewPage({ huntId, currentUserId }: HuntOverviewPageProp
   async function handleLoadMore() {
     if (!currentNextCursor || loadingMore) return;
     setLoadingMore(true);
+    setLoadMoreFailedKey(null);
     try {
       const nextPage = await listHuntListings(huntId, {
         tab: activeTab,
@@ -221,6 +223,8 @@ export function HuntOverviewPage({ huntId, currentUserId }: HuntOverviewPageProp
             : [...nextPage.listings],
         cursor: nextPage.nextCursor ?? '',
       }));
+    } catch {
+      setLoadMoreFailedKey(feedQueryKey);
     } finally {
       setLoadingMore(false);
     }
@@ -455,6 +459,12 @@ export function HuntOverviewPage({ huntId, currentUserId }: HuntOverviewPageProp
                     onUpdateStatus={handleUpdateStatus}
                   />
                 ))}
+
+                {loadMoreFailedKey === feedQueryKey ? (
+                  <p role="alert" className="text-center text-lg font-semibold text-red-950">
+                    We could not load more listings. Please try again.
+                  </p>
+                ) : null}
 
                 {currentNextCursor ? (
                   <div className="flex justify-center pt-2">

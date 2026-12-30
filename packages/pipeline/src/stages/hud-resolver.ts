@@ -144,6 +144,52 @@ export function resolveCountyAlias(state: string, municipalityOrCounty: string):
   return table[normalizedPlace] ?? null;
 }
 
+const NYC_BOROUGHS = ['manhattan', 'brooklyn', 'queens', 'bronx', 'staten island'];
+
+/** Broad or town-level aliases mapped to the counties they cover (or belong to). */
+const AREA_TO_COUNTIES: Record<string, Record<string, readonly string[]>> = {
+  NY: {
+    'long island': ['nassau', 'suffolk'],
+    nyc: NYC_BOROUGHS,
+    'new york': NYC_BOROUGHS,
+  },
+  MA: {
+    'greater boston': ['suffolk', 'middlesex', 'norfolk', 'essex', 'plymouth'],
+    boston: ['suffolk'],
+    cambridge: ['middlesex'],
+    lowell: ['middlesex'],
+    quincy: ['norfolk'],
+    lawrence: ['essex'],
+    haverhill: ['essex'],
+    brockton: ['plymouth'],
+  },
+};
+
+/**
+ * Expands a county, borough, town, or broad area name (e.g. `Long Island`, `NYC`) into the
+ * set of counties it covers. With `knownOnly`, returns `null` for unrecognized names.
+ */
+export function expandJurisdictionArea(
+  state: string,
+  name: string,
+  options: { knownOnly?: boolean } = {},
+): Set<string> | null {
+  const normalizedState = state.trim().toUpperCase();
+  const normalizedName = normalizePlace(name);
+  const alias = resolveCountyAlias(normalizedState, normalizedName);
+  const area = alias ?? normalizedName;
+  const counties = AREA_TO_COUNTIES[normalizedState]?.[area];
+  if (counties) {
+    return new Set(counties);
+  }
+  return alias || !options.knownOnly ? new Set([area]) : null;
+}
+
+/** Recognized place names per state, longest first so `huntington station` beats `huntington`. */
+export function getKnownPlaceNames(state: 'NY' | 'MA'): string[] {
+  return Object.keys(MUNICIPALITY_TO_COUNTY[state] ?? {}).sort((a, b) => b.length - a.length);
+}
+
 const STATIC_SEED_ROWS = buildHudFy2026SeedRows();
 
 function findStaticRow(

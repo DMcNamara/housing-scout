@@ -36,6 +36,7 @@ Organized into 4 **mutually exclusive** high-contrast tabs driven directly by `a
 > **Collaborator Votes vs. Workflow Status:** The most recent `editor+` triage click updates `application_status`, while every member's individual vote badge remains visible on the card so disagreements between family members stay transparent.
 
 #### Listing Card Anatomy
+- **Confidence Rule:** Only `high`/`medium`-confidence values appear as facts. `low` and `unknown` values show a "confirm with landlord" prompt, an unverified phone number is hidden, and an unverified deadline shows as *Possible Deadline* with a request to confirm it.
 - **Header:** Clear title, town/borough, source badge (e.g., *Long Island Housing Partnership*), and match badge (*Strong Match — 88/100* or *Possible Match — 64/100*).
 - **Urgency Callout Banner:** High-contrast alert banner whenever `application_deadline` exists (e.g., *"Lottery Deadline: Apply by Friday, Jan 15 (6 days left)"*).
 - **Scam / Red-Flag Warning Banner:** High-contrast alert banner whenever `extracted_features.scamOrDuplicateRedFlags` is non-empty.

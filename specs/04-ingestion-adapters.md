@@ -83,7 +83,8 @@ When `POST /api/hunts/:huntId/listings/manual` receives `{ url }` instead of `{ 
 2. **DNS-Rebinding-Safe Resolution & Connect-Time IP Pinning:** Resolve DNS, validate the resolved IP(s), and **pin the validated IP at TCP connect time** via a custom `undici` `Agent` `lookup` callback so a short-TTL DNS record cannot rebind to a private IP between check and connect. Reject all non-public IPv4/IPv6 ranges across the initial request **and** every redirect hop (max 3 redirects):
    - IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10` (CGNAT), `127.0.0.0/8`, `169.254.0.0/16` (including `metadata.google.internal`), `172.16.0.0/12`, `192.168.0.0/16`.
    - IPv6: `::/128`, `::1/128`, `fc00::/7`, `fe80::/10`, and IPv4-mapped IPv6 (`::ffff:0:0/96`) checked against the IPv4 rules above.
-3. Enforce a `10s` request timeout and `2 MB` response body cap; strip `<script>`, `<style>`, `<svg>`, and navigation boilerplate before passing text into `<listing_payload>`.
+3. Enforce a `10s` total timeout (covering DNS lookup, connect, redirects, and body) and `2 MB` response body cap; strip `<script>`, `<style>`, `<svg>`, and navigation boilerplate before passing text into `<listing_payload>`.
+4. **Listing Location:** `detectListingLocation()` reads the location from the listing's own text for both URLs and pastes. Only state-qualified places (`Astoria, NY`) and single-county NY ZIP codes count, and every match must agree. It never falls back to `StructuredCriteria.jurisdictions`: when the location is unclear, HUD limits and `OUT_OF_JURISDICTION` are skipped.
 
 ---
 
