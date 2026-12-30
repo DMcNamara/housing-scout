@@ -8,7 +8,7 @@ To keep risk low and ship a working MVP quickly, Housing Scout v1 is divided int
 flowchart TD
     M1["M1: Monorepo, 13-Table Schema & HUD Seed"] --> M2["M2: Tracing & Google OAuth Allowlist"]
     M2 --> M3["M3: Hunt Setup Wizard, RBAC & Preferences"]
-    M3 --> M35["M3.5: Walking Skeleton CI & Cloud Run Deploy"]
+    M3 --> M35["M3.5: Walking Skeleton Cloud Run Deploy"]
     M3 --> M4["M4: 2-Stage Pipeline, Hard Filters & Evals"]
     M4 --> M5["M5: Manual Ingest & Accessible Triage Feed"]
     M4 --> M6["M6: LIHP Adapter, seen_listings & Scheduled Worker"]
@@ -26,11 +26,12 @@ flowchart TD
 - [x] Implement `packages/db`: **Drizzle ORM `0.45.x` stable** 13-table schema (`uuidv7Pk()`, `enumCheck()`, plural Better Auth tables, `house_hunts` with `preferences_doc`/`rendered_prompt`, `house_hunt_allowed_emails`, `listings.postal_code`, nullable `listing_feedback.rating` with CHECK, `hud_income_limits`) + single initial migration (`0000_initial_schema.sql`).
 - [x] Implement `packages/db/src/seed/hud-fy2026.ts` seeding static FY 2026 HUD Section 8 & LIHTC income limits (including `40/70/100/120/130` MTSP/LIHTC bands) for Nassau-Suffolk, NYC Metro (Queens/Brooklyn), and Greater Boston.
 - [x] Scaffold minimal `apps/api` (Fastify 5 + `fastify-type-provider-zod` v7+, `GET /health` checking `SELECT 1`) + minimal `apps/web` **Vite 8 (Rolldown)** + React 19 + **Tailwind CSS v4** shell + multi-stage `Dockerfile` (`node:26-slim`, direct `pnpm@12`, `runtime-api` and `runtime-worker` targets).
+- [x] Configure GitHub Actions CI (`.github/workflows/ci.yml`) running `pnpm lint`, `pnpm build`, `pnpm typecheck` (including `src/__tests__`), `pnpm test:unit`, Postgres 18 `pnpm test:integration` (dedicated test database), and Docker build + runtime smoke tests for both `runtime-api` and `runtime-worker` targets.
 
 **M1 Verification Gate:**
-- `pnpm test` verifies Zod schemas, `Temporal` + `Intl`-fallback timezone helpers, bounded digest window, Drizzle migration against Postgres 18, `uuidv7()` generation, `house_hunt_allowed_emails` uniqueness, nullable `listing_feedback.rating` CHECK, and FY 2026 HUD seed lookups.
-- FK delete-behavior test verifies `DELETE FROM ingestion_sources` and `DELETE FROM seen_listings` are blocked when referenced (`NO ACTION`), `DELETE FROM users` is blocked while owning a hunt (`RESTRICT`), and `DELETE FROM house_hunts` cascades cleanly end-to-end.
-- Unified Docker image builds cleanly and returns `200 { status: "ok", database: "up" }` on `GET /health`.
+- `pnpm test` builds fresh workspace outputs first, then verifies Zod schemas, `Temporal` + `Intl`-fallback timezone helpers, wrapping digest window, Drizzle migration against a dedicated Postgres 18 test database, `uuidv7()` generation, `house_hunt_allowed_emails` uniqueness, nullable `listing_feedback.rating` CHECK, defaults, indexes, and FY 2026 HUD seed lookups.
+- FK delete-behavior test verifies `DELETE FROM ingestion_sources` (with a `seen_listings` row that has no `listings` row) and `DELETE FROM seen_listings` are blocked when referenced (`NO ACTION`), `DELETE FROM users` is blocked while owning a hunt (`RESTRICT`), and `DELETE FROM house_hunts` cascades cleanly end-to-end.
+- Both Docker targets (`runtime-api` and `runtime-worker`) build cleanly in CI, `runtime-worker` runs cleanly, and `runtime-api` returns `200 { status: "ok", database: "up" }` on `GET /health`.
 
 ---
 
@@ -60,9 +61,9 @@ flowchart TD
 
 ---
 
-## M3.5 — Walking Skeleton CI & Cloud Run Deploy
+## M3.5 — Walking Skeleton Cloud Run Deploy
 
-- [ ] Configure GitHub Actions CI running `pnpm lint`, `pnpm typecheck`, `pnpm test:unit`, and Postgres 18 `pnpm test:integration` on every PR.
+- [x] GitHub Actions CI configured in M1 (`.github/workflows/ci.yml`: `pnpm lint`, `pnpm typecheck`, `pnpm test:unit`, Postgres 18 `pnpm test:integration`, and Docker `runtime-api`/`runtime-worker` builds & smoke tests).
 - [ ] Configure GCP Secret Manager, Neon PostgreSQL 18 branching/backups, Drizzle migration deploy step, and Resend outbound DNS (SPF/DKIM).
 - [ ] Deploy initial Cloud Run Service (`housing-scout-api`, `/health` probe) and Cloud Run Job (`housing-scout-worker`) with `LLM_MONTHLY_BUDGET_USD` configured.
 

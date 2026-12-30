@@ -24,7 +24,7 @@
 
 | Method & Path | Auth | Purpose & Contract |
 | :--- | :--- | :--- |
-| `GET /health` | Public | Executes `SELECT 1` readiness probe against PostgreSQL 18. Excluded from OpenTelemetry HTTP span export. Returns `200 { status: "ok", database: "up" }` or `503`. |
+| `GET /health` | Public | Executes `SELECT 1` readiness probe against PostgreSQL 18 with bounded connect/query timeouts (`2.5s` default, well under Cloud Run's probe timeout). Pool attaches an idle `error` handler so terminated backend connections log and reconnect instead of crashing the process. Excluded from OpenTelemetry HTTP span export. Returns `200 { status: "ok", database: "up" }` or `503 { status: "error", database: "down" }`. |
 | `GET\|POST /api/auth/*` | Public (Allowlist Gate) | Passthrough handler mounted directly to Better Auth (**Google OAuth 2.0 only**). Enforces closed allowlist admission (`users` lookup, `BOOTSTRAP_ADMIN_EMAILS`, or `house_hunt_allowed_emails`) in `databaseHooks.user.create.before` (`403 INVITE_REQUIRED`) and promotes matching allowlist rows to `house_hunt_members` in `user.create.after`. |
 
 ### 2.2 Hunts, Configuration & Collaboration

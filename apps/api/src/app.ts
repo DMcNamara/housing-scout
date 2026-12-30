@@ -136,7 +136,14 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     });
 
     app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/') || req.url === '/health') {
+      const url = req.url;
+      if (
+        url === '/api' ||
+        url.startsWith('/api/') ||
+        url.startsWith('/api?') ||
+        url === '/health' ||
+        url.startsWith('/health?')
+      ) {
         return reply.code(404).send({
           error: {
             code: 'NOT_FOUND',

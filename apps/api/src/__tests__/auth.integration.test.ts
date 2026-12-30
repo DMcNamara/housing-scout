@@ -88,17 +88,14 @@ describe('M2 auth allowlist, /api/me & Mailpit EmailSender', () => {
     const beforeHook = auth.options.databaseHooks?.user?.create?.before;
     expect(beforeHook).toBeDefined();
     await expect(
-      beforeHook?.(
-        {
-          id: `stranger-id-${suffix}`,
-          name: 'Stranger',
-          email: strangerEmail,
-          emailVerified: true,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        },
-        null,
-      ),
+      beforeHook?.({
+        id: `stranger-id-${suffix}`,
+        name: 'Stranger',
+        email: strangerEmail,
+        emailVerified: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
     ).rejects.toMatchObject({
       statusCode: 403,
       body: { code: 'INVITE_REQUIRED' },
