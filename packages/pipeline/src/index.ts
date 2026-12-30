@@ -1,6 +1,10 @@
 export const PIPELINE_PACKAGE_VERSION = '0.1.0';
 export * from './adapters/lihp-adapter.js';
 export * from './adapters/types.js';
+export * from './digest/send-digest.js';
+export * from './email/daily-digest-email.js';
+export * from './email/sender.js';
+export * from './email/tokens.js';
 export * from './ingestion/hashing.js';
 export * from './ingestion/run-hunt.js';
 export * from './llm/client.js';

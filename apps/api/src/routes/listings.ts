@@ -54,6 +54,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { sendApiError } from '../http/errors.js';
 import { type createRequireAuth, createRequireHuntRole } from '../middleware/auth.js';
+import { resolveNextStatusFromFeedback } from './listing-status.js';
 
 export interface RegisterListingRoutesOptions {
   db: Database;
@@ -143,36 +144,6 @@ function deriveTitleFromRawText(rawText: string): string {
     .find((line) => line.length > 0);
   if (!firstLine) return 'Manual Listing Submission';
   return firstLine.length > 120 ? `${firstLine.slice(0, 117).trimEnd()}…` : firstLine;
-}
-
-function resolveNextStatusFromFeedback(params: {
-  currentStatus: ApplicationStatus;
-  rating: 'interested' | 'maybe' | 'not_a_fit' | null;
-  reportFlag: 'listing_gone' | 'bad_data' | 'scam_suspected' | null;
-}): ApplicationStatus {
-  const { currentStatus, rating, reportFlag } = params;
-  if (!rating && reportFlag) {
-    return 'unavailable';
-  }
-  if (reportFlag === 'listing_gone' || reportFlag === 'scam_suspected') {
-    return 'unavailable';
-  }
-  if (rating === 'not_a_fit') {
-    return 'passed';
-  }
-  if (rating === 'interested') {
-    if (currentStatus === 'applied' || currentStatus === 'waitlisted') {
-      return currentStatus;
-    }
-    return 'interested';
-  }
-  if (rating === 'maybe') {
-    if (currentStatus === 'applied' || currentStatus === 'waitlisted') {
-      return currentStatus;
-    }
-    return 'reviewing';
-  }
-  return currentStatus;
 }
 
 function mergeForcePersistCons(

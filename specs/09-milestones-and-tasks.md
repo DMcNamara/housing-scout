@@ -112,9 +112,9 @@ flowchart TD
 
 ## M7 — Daily Digest Email & 7-Day Zero-Login Email Voting
 
-- [ ] Implement DST-safe bounded 2-hour local delivery window (`digest_time_local` + `house_hunts.timezone` + `last_digest_sent_local_date`), filtering strictly to `application_status IN ('new', 'reviewing') AND judge_tier IN ('strong', 'possible') AND notified_at IS NULL`: select up to 5 `strong` matches, backfill up to `min(3, 5 - strongCount)` `possible` matches when `< 5` `strong` exist (never include `weak`), and link any remaining matches via count footer.
-- [ ] Implement unified **`react-email` v6** senior-accessible Daily Digest template with RFC 8058 `List-Unsubscribe-Post`.
-- [ ] Implement 7-day HMAC-SHA256 vote & unsubscribe token signer/verifier and scanner-safe `GET`/`POST /api/email-actions/vote` and `GET`/`POST /api/email-actions/unsubscribe` (**zero DB writes on `GET`**).
+- [x] Implement DST-safe bounded 2-hour local delivery window (`digest_time_local` + `house_hunts.timezone` + `last_digest_sent_local_date`), filtering strictly to `application_status IN ('new', 'reviewing') AND judge_tier IN ('strong', 'possible') AND notified_at IS NULL`: select up to 5 `strong` matches, backfill up to `min(3, 5 - strongCount)` `possible` matches when `< 5` `strong` exist (never include `weak`), and link any remaining matches via count footer.
+- [x] Implement unified **`react-email` v6** senior-accessible Daily Digest template with RFC 8058 `List-Unsubscribe-Post`.
+- [x] Implement 7-day HMAC-SHA256 vote & unsubscribe token signer/verifier and scanner-safe `GET`/`POST /api/email-actions/vote` and `GET`/`POST /api/email-actions/unsubscribe` (**zero DB writes on `GET`**).
 
 **M7 Verification Gate:**
 - Automated test hits `GET /api/email-actions/vote` and `GET /api/email-actions/unsubscribe` repeatedly and verifies `0` rows written; `POST` succeeds for active `editor`, fails (`403`) immediately after member revocation or demotion to `viewer`, verifies late-night hourly sweeps (e.g., 11 PM) wait until morning, and handles EST->EDT transitions without duplicate daily sends.

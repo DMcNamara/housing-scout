@@ -2,25 +2,31 @@ import { type Database, eq, houseHunts } from '@housing-scout/db';
 import {
   type AdapterRegistry,
   type evaluateCandidate as defaultEvaluateCandidate,
+  type EmailSender,
+  type HuntDigestResult,
   type RunHuntIngestionResult,
   runHuntIngestion,
+  sendHuntDailyDigest,
 } from '@housing-scout/pipeline';
 import { SpanStatusCode, trace } from '@opentelemetry/api';
 import * as Sentry from '@sentry/node';
 
+export type WorkerMode = 'ingest' | 'digest' | 'all';
+
 export interface WorkerArgs {
-  mode: 'ingest';
+  mode: WorkerMode;
   huntId?: string;
 }
 
+const VALID_MODES = new Set<string>(['ingest', 'digest', 'all']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * Parses CLI flags for `apps/worker` (`--hunt-id <uuid>` or `--mode ingest`).
+ * Parses CLI flags for `apps/worker` (`--hunt-id <uuid>` and `--mode ingest|digest|all`).
  */
 export function parseWorkerArgs(argv: readonly string[]): WorkerArgs {
   let huntId: string | undefined;
-  let mode: 'ingest' = 'ingest';
+  let mode: WorkerMode = 'ingest';
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -39,17 +45,17 @@ export function parseWorkerArgs(argv: readonly string[]): WorkerArgs {
       huntId = value;
     } else if (arg === '--mode') {
       const value = argv[i + 1];
-      if (value !== 'ingest') {
+      if (!value || !VALID_MODES.has(value)) {
         throw new Error(`Unsupported --mode value: ${value ?? '(missing)'}`);
       }
-      mode = 'ingest';
+      mode = value as WorkerMode;
       i += 1;
     } else if (arg?.startsWith('--mode=')) {
       const value = arg.slice('--mode='.length);
-      if (value !== 'ingest') {
+      if (!VALID_MODES.has(value)) {
         throw new Error(`Unsupported --mode value: ${value}`);
       }
-      mode = 'ingest';
+      mode = value as WorkerMode;
     }
   }
 
@@ -187,6 +193,153 @@ export async function runWorker(
         span.setAttribute('pipeline.status', 'failed');
         summary.failed += 1;
         summary.results.push({ huntId: hunt.id, status: 'failed' });
+      } finally {
+        span.end();
+      }
+    });
+  }
+
+  return summary;
+}
+
+export interface RunDigestWorkerOptions {
+  huntId?: string;
+  emailSender: EmailSender;
+  appBaseUrl: string;
+  emailActionSecret: string;
+  now?: () => Date;
+  windowMinutes?: number;
+}
+
+export interface DigestWorkerSummary {
+  totalHunts: number;
+  sent: number;
+  skippedOutsideWindow: number;
+  skippedAlreadySent: number;
+  skippedNoListings: number;
+  skippedNoRecipients: number;
+  skippedLocked: number;
+  failed: number;
+  results: HuntDigestResult[];
+}
+
+/**
+ * Evaluates and dispatches daily digest emails across active hunts (or a single `--hunt-id`).
+ * Each hunt runs sequentially under its own `pg_try_advisory_lock` and OTel span
+ * with strictly non-PII attributes.
+ */
+export async function runDigestWorker(
+  db: Database,
+  options: RunDigestWorkerOptions,
+): Promise<DigestWorkerSummary> {
+  const huntRows = options.huntId
+    ? await db
+        .select({ id: houseHunts.id })
+        .from(houseHunts)
+        .where(eq(houseHunts.id, options.huntId))
+    : await db.select({ id: houseHunts.id }).from(houseHunts).where(eq(houseHunts.isActive, true));
+
+  const summary: DigestWorkerSummary = {
+    totalHunts: huntRows.length,
+    sent: 0,
+    skippedOutsideWindow: 0,
+    skippedAlreadySent: 0,
+    skippedNoListings: 0,
+    skippedNoRecipients: 0,
+    skippedLocked: 0,
+    failed: 0,
+    results: [],
+  };
+
+  for (const hunt of huntRows) {
+    await tracer.startActiveSpan('worker.hunt.digest', async (span) => {
+      span.setAttribute('hunt.id', hunt.id);
+      try {
+        const result = await sendHuntDailyDigest(db, {
+          huntId: hunt.id,
+          emailSender: options.emailSender,
+          appBaseUrl: options.appBaseUrl,
+          emailActionSecret: options.emailActionSecret,
+          now: options.now,
+          windowMinutes: options.windowMinutes,
+          onError(err, ctx) {
+            Sentry.captureException(err, {
+              tags: {
+                stage: 'digest_send',
+                huntId: ctx.huntId,
+              },
+            });
+          },
+        });
+
+        span.setAttribute('digest.status', result.status);
+        summary.results.push(result);
+
+        switch (result.status) {
+          case 'sent':
+            span.setAttribute('digest.listings_count', result.listingsIncluded);
+            span.setAttribute('digest.recipients_sent', result.recipientsSent);
+            span.setAttribute('digest.recipients_failed', result.recipientsFailed);
+            span.setStatus({ code: SpanStatusCode.OK });
+            summary.sent += 1;
+            break;
+          case 'skipped_outside_window':
+            span.setStatus({ code: SpanStatusCode.OK });
+            summary.skippedOutsideWindow += 1;
+            break;
+          case 'skipped_already_sent':
+            span.setStatus({ code: SpanStatusCode.OK });
+            summary.skippedAlreadySent += 1;
+            break;
+          case 'skipped_no_listings':
+            span.setStatus({ code: SpanStatusCode.OK });
+            summary.skippedNoListings += 1;
+            break;
+          case 'skipped_no_recipients':
+            span.setStatus({ code: SpanStatusCode.OK });
+            summary.skippedNoRecipients += 1;
+            break;
+          case 'skipped_locked':
+            span.setStatus({ code: SpanStatusCode.OK });
+            summary.skippedLocked += 1;
+            break;
+          case 'skipped_inactive':
+            span.setStatus({ code: SpanStatusCode.OK });
+            break;
+          case 'failed':
+            span.setAttribute('digest.listings_count', result.listingsIncluded);
+            span.setAttribute('digest.recipients_sent', result.recipientsSent);
+            span.setAttribute('digest.recipients_failed', result.recipientsFailed);
+            span.setStatus({
+              code: SpanStatusCode.ERROR,
+              message: 'All digest email deliveries failed.',
+            });
+            summary.failed += 1;
+            break;
+        }
+      } catch (err) {
+        Sentry.captureException(err);
+        span.recordException(err instanceof Error ? err : new Error(String(err)));
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        span.setAttribute('digest.status', 'failed');
+        summary.failed += 1;
+        summary.results.push({
+          huntId: hunt.id,
+          status: 'failed',
+          windowStartLocalDate: '',
+          listingsIncluded: 0,
+          strongCount: 0,
+          possibleCount: 0,
+          remainingCount: 0,
+          recipientsSent: 0,
+          recipientsFailed: 0,
+          errors: [
+            {
+              userId: '',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          ],
+        });
       } finally {
         span.end();
       }

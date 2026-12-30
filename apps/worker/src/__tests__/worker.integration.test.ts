@@ -7,6 +7,7 @@ import {
   createPool,
   type Database,
   eq,
+  houseHuntMembers,
   houseHunts,
   ingestionSources,
   listings,
@@ -20,22 +21,26 @@ import {
 import {
   type AdapterExecutionContext,
   type AdapterRegistry,
+  type EmailMessage,
+  type EmailSender,
   type EvaluateCandidateResult,
   type evaluateCandidate,
   type IngestionAdapter,
   LihpAdapter,
   runHuntIngestion,
+  SmtpMailpitEmailSender,
 } from '@housing-scout/pipeline';
 import {
   type AdapterType,
   compileRenderedPrompt,
   type ExtractedFeatures,
   type HouseHuntMemoryDoc,
+  type JudgeTier,
   type StructuredCriteria,
 } from '@housing-scout/shared';
 import * as Sentry from '@sentry/node';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { parseWorkerArgs, runWorker } from '../runner.js';
+import { parseWorkerArgs, runDigestWorker, runWorker } from '../runner.js';
 
 vi.mock('@sentry/node', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@sentry/node')>();
@@ -257,12 +262,15 @@ function makeWpRestAdapter(
 }
 
 describe('parseWorkerArgs', () => {
-  it('parses optional --hunt-id and --mode flags', () => {
+  it('parses optional --hunt-id and --mode ingest|digest|all flags', () => {
     expect(parseWorkerArgs([])).toEqual({ mode: 'ingest' });
+    expect(parseWorkerArgs(['--mode', 'digest'])).toEqual({ mode: 'digest' });
+    expect(parseWorkerArgs(['--mode=all'])).toEqual({ mode: 'all' });
     expect(
       parseWorkerArgs(['--mode=ingest', '--hunt-id', '01950000-0000-7000-8000-000000000001']),
     ).toEqual({ mode: 'ingest', huntId: '01950000-0000-7000-8000-000000000001' });
     expect(() => parseWorkerArgs(['--hunt-id', 'not-a-uuid'])).toThrow(/Invalid --hunt-id/);
+    expect(() => parseWorkerArgs(['--mode', 'bogus'])).toThrow(/Unsupported --mode/);
   });
 });
 
@@ -946,5 +954,467 @@ describe('worker ingestion, seen_listings dedup & advisory lock (integration)', 
       .where(and(eq(pipelineRuns.huntId, hunt.id), sql`${pipelineRuns.completedAt} IS NOT NULL`));
     expect(runs).toHaveLength(2);
     expect(runs.some((r) => JSON.stringify(r.errors).includes('UNEXPECTED_ERROR'))).toBe(true);
+  });
+});
+
+describe('worker daily digest sweep, DST transitions & advisory lock (integration)', () => {
+  const testDbUrl = resolveTestDatabaseUrl();
+  const digestSecret = 'worker-digest-integration-secret-32-chars-min';
+  const appBaseUrl = 'https://housingscout.test';
+  let pool: ReturnType<typeof createPool>;
+  let db: Database;
+  const createdUserIds: string[] = [];
+  const createdHuntIds: string[] = [];
+
+  beforeAll(async () => {
+    await ensureTestDatabase(testDbUrl);
+    pool = createPool(testDbUrl);
+    db = createDb(pool);
+    await migrateDatabase(db);
+  });
+
+  afterAll(async () => {
+    if (!db || !pool) return;
+    for (const huntId of createdHuntIds) {
+      await db.delete(houseHunts).where(eq(houseHunts.id, huntId));
+    }
+    for (const userId of createdUserIds) {
+      await db.delete(users).where(eq(users.id, userId));
+    }
+    await pool.end();
+  });
+
+  async function seedDigestHunt(opts?: {
+    name?: string;
+    digestTimeLocal?: string;
+    lastDigestSentLocalDate?: string | null;
+  }) {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const ownerId = `dg-owner-${suffix}`;
+    const editorId = `dg-editor-${suffix}`;
+    const viewerId = `dg-viewer-${suffix}`;
+    const unsubId = `dg-unsub-${suffix}`;
+    createdUserIds.push(ownerId, editorId, viewerId, unsubId);
+
+    await db.insert(users).values([
+      { id: ownerId, name: 'Hunt Owner', email: `${ownerId}@example.com`, emailVerified: true },
+      {
+        id: editorId,
+        name: 'Family Editor',
+        email: `${editorId}@example.com`,
+        emailVerified: true,
+      },
+      { id: viewerId, name: 'Read Viewer', email: `${viewerId}@example.com`, emailVerified: true },
+      { id: unsubId, name: 'Unsubscribed', email: `${unsubId}@example.com`, emailVerified: true },
+    ]);
+
+    const [hunt] = await db
+      .insert(houseHunts)
+      .values({
+        ownerId,
+        name: opts?.name ?? `Digest Hunt ${suffix}`,
+        structuredCriteria: sampleCriteria,
+        preferencesDoc: samplePreferencesDoc,
+        renderedPrompt: compileRenderedPrompt(samplePreferencesDoc),
+        timezone: 'America/New_York',
+        digestTimeLocal: opts?.digestTimeLocal ?? '08:00',
+        lastDigestSentLocalDate: opts?.lastDigestSentLocalDate ?? null,
+      })
+      .returning();
+    if (!hunt) throw new Error('Failed to seed digest hunt.');
+    createdHuntIds.push(hunt.id);
+
+    await db.insert(houseHuntMembers).values([
+      { huntId: hunt.id, userId: ownerId, role: 'owner', digestSubscribed: true },
+      { huntId: hunt.id, userId: editorId, role: 'editor', digestSubscribed: true },
+      { huntId: hunt.id, userId: viewerId, role: 'viewer', digestSubscribed: true },
+      { huntId: hunt.id, userId: unsubId, role: 'editor', digestSubscribed: false },
+    ]);
+
+    const [source] = await db
+      .insert(ingestionSources)
+      .values({
+        huntId: hunt.id,
+        adapterType: 'lihp',
+        label: 'LIHP Suffolk',
+        config: {},
+        enabled: true,
+      })
+      .returning();
+    if (!source) throw new Error('Failed to seed source.');
+
+    const huntId = hunt.id;
+    const sourceId = source.id;
+
+    async function addListing(params: {
+      title: string;
+      tier: JudgeTier;
+      score: number;
+      applicationStatus?: 'new' | 'reviewing' | 'applied' | 'passed';
+      notifiedAt?: Date | null;
+    }) {
+      const extId = `lihp:${crypto.randomUUID()}`;
+      const [seen] = await db
+        .insert(seenListings)
+        .values({
+          huntId,
+          sourceId,
+          externalId: extId,
+          contentHash: `hash-${extId}`,
+          disposition: 'matched',
+        })
+        .returning();
+      if (!seen) throw new Error('Failed to seed seen listing.');
+
+      const evalResult = makeEvalResult({ rent: 1600, score: params.score, tier: 'strong' });
+      const [listing] = await db
+        .insert(listings)
+        .values({
+          huntId,
+          seenListingId: seen.id,
+          sourceType: 'lihp',
+          url: `https://www.lihp.org/project/${encodeURIComponent(params.title.toLowerCase().replace(/\s+/g, '-'))}/`,
+          title: params.title,
+          municipality: 'Bay Shore',
+          state: 'NY',
+          rawText: 'Senior accessible listing.',
+          extractedFeatures: evalResult.extractedFeatures,
+          judgeScore: params.score,
+          judgeTier: params.tier,
+          judgeSummary: `${params.title} summary.`,
+          judgePros: ['Elevator'],
+          judgeCons: ['Confirm parking'],
+          verifyWithLandlord: ['Ask about heat'],
+          applicationStatus: params.applicationStatus ?? 'new',
+          notifiedAt: params.notifiedAt ?? null,
+        })
+        .returning();
+      if (!listing) throw new Error('Failed to seed listing.');
+      return listing;
+    }
+
+    return { hunt, ownerId, editorId, viewerId, unsubId, addListing };
+  }
+
+  it('waits until morning on late-night sweeps, selects max 5 with possible backfill, respects DST spring-forward, and avoids duplicate daily sends', async () => {
+    const { hunt, ownerId, editorId, viewerId, unsubId, addListing } = await seedDigestHunt({
+      name: 'M7 DST & Backfill Hunt',
+      digestTimeLocal: '08:00',
+    });
+
+    // 3 strong + 4 possible + 1 weak + 1 passed + 1 applied + 1 already-notified
+    const s1 = await addListing({ title: 'Strong One', tier: 'strong', score: 94 });
+    const s2 = await addListing({ title: 'Strong Two', tier: 'strong', score: 88 });
+    const s3 = await addListing({
+      title: 'Strong Three',
+      tier: 'strong',
+      score: 80,
+      applicationStatus: 'reviewing',
+    });
+    const p1 = await addListing({ title: 'Possible One', tier: 'possible', score: 72 });
+    const p2 = await addListing({ title: 'Possible Two', tier: 'possible', score: 66 });
+    const p3 = await addListing({ title: 'Possible Overflow One', tier: 'possible', score: 60 });
+    const p4 = await addListing({ title: 'Possible Overflow Two', tier: 'possible', score: 54 });
+    await addListing({ title: 'Weak Excluded', tier: 'weak', score: 42 });
+    await addListing({
+      title: 'Passed Excluded',
+      tier: 'strong',
+      score: 99,
+      applicationStatus: 'passed',
+    });
+    await addListing({
+      title: 'Applied Excluded',
+      tier: 'strong',
+      score: 98,
+      applicationStatus: 'applied',
+    });
+    await addListing({
+      title: 'Already Notified Excluded',
+      tier: 'strong',
+      score: 97,
+      notifiedAt: new Date('2027-03-12T13:05:00.000Z'),
+    });
+
+    const sentMessages: EmailMessage[] = [];
+    const emailSender: EmailSender = {
+      async send(msg) {
+        sentMessages.push(msg);
+        return { messageId: `mock-${sentMessages.length}` };
+      },
+    };
+
+    // 1. Late-night sweep (2027-03-12 23:00 EST = 2027-03-13T04:00:00Z) -> must wait until morning
+    const lateNight = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender,
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-03-13T04:00:00.000Z'),
+    });
+    expect(lateNight.skippedOutsideWindow).toBe(1);
+    expect(sentMessages).toHaveLength(0);
+
+    // 2. Morning sweep (2027-03-13 08:05 EST = 2027-03-13T13:05:00Z)
+    const morning = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender,
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-03-13T13:05:00.000Z'),
+    });
+    expect(morning.sent).toBe(1);
+    // owner + editor + viewer (NOT unsubscribed member)
+    expect(sentMessages).toHaveLength(3);
+    expect(sentMessages.some((m) => String(m.to).includes(unsubId))).toBe(false);
+
+    const editorMsg = sentMessages.find((m) => String(m.to).includes(editorId));
+    const viewerMsg = sentMessages.find((m) => String(m.to).includes(viewerId));
+    const ownerMsg = sentMessages.find((m) => String(m.to).includes(ownerId));
+    expect(editorMsg).toBeDefined();
+    expect(viewerMsg).toBeDefined();
+    expect(ownerMsg).toBeDefined();
+
+    // RFC 8058 headers
+    expect(editorMsg?.headers?.['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
+    expect(editorMsg?.headers?.['List-Unsubscribe']).toMatch(
+      /^<https:\/\/housingscout\.test\/api\/email-actions\/unsubscribe\?token=/,
+    );
+
+    // Editor gets vote buttons; Viewer does NOT
+    expect(editorMsg?.html).toContain('/api/email-actions/vote?token=');
+    expect(viewerMsg?.html).not.toContain('/api/email-actions/vote?token=');
+
+    // Selected 3 strong + 2 possible; overflow 2 remain waiting; excluded items absent
+    for (const title of [
+      'Strong One',
+      'Strong Two',
+      'Strong Three',
+      'Possible One',
+      'Possible Two',
+    ]) {
+      expect(editorMsg?.html).toContain(title);
+    }
+    expect(editorMsg?.html).toContain('Plus 2 more matches waiting in your feed.');
+    for (const excluded of [
+      'Possible Overflow One',
+      'Weak Excluded',
+      'Passed Excluded',
+      'Applied Excluded',
+      'Already Notified Excluded',
+    ]) {
+      expect(editorMsg?.html).not.toContain(excluded);
+    }
+
+    // DB state: ONLY the 5 sent listings marked notified_at; overflow stays NULL
+    const afterMorningRows = await db.select().from(listings).where(eq(listings.huntId, hunt.id));
+    for (const id of [s1.id, s2.id, s3.id, p1.id, p2.id]) {
+      expect(afterMorningRows.find((r) => r.id === id)?.notifiedAt).not.toBeNull();
+    }
+    for (const id of [p3.id, p4.id]) {
+      expect(afterMorningRows.find((r) => r.id === id)?.notifiedAt).toBeNull();
+    }
+
+    const [huntAfterMorning] = await db.select().from(houseHunts).where(eq(houseHunts.id, hunt.id));
+    expect(huntAfterMorning?.lastDigestSentLocalDate).toBe('2027-03-13');
+
+    // 3. Same-day repeat sweep (09:05 EST) -> skippedAlreadySent
+    sentMessages.length = 0;
+    const sameDayRepeat = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender,
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-03-13T14:05:00.000Z'),
+    });
+    expect(sameDayRepeat.skippedAlreadySent).toBe(1);
+    expect(sentMessages).toHaveLength(0);
+
+    // 4. EST -> EDT Spring Forward day (2027-03-14):
+    // 11:30Z = 07:30 EDT (too early)
+    const dstEarly = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender,
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-03-14T11:30:00.000Z'),
+    });
+    expect(dstEarly.skippedOutsideWindow).toBe(1);
+    expect(sentMessages).toHaveLength(0);
+
+    // 12:05Z = 08:05 EDT -> sends overflow (p3, p4) once
+    const dstOnTime = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender,
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-03-14T12:05:00.000Z'),
+    });
+    expect(dstOnTime.sent).toBe(1);
+    expect(sentMessages).toHaveLength(3);
+    expect(sentMessages[0]?.html).toContain('Possible Overflow One');
+    expect(sentMessages[0]?.html).toContain('Possible Overflow Two');
+
+    const [huntAfterDst] = await db.select().from(houseHunts).where(eq(houseHunts.id, hunt.id));
+    expect(huntAfterDst?.lastDigestSentLocalDate).toBe('2027-03-14');
+
+    // 13:05Z = 09:05 EDT (old 08:05 EST) -> must NOT duplicate-send
+    sentMessages.length = 0;
+    const dstDuplicateCheck = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender,
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-03-14T13:05:00.000Z'),
+    });
+    expect(dstDuplicateCheck.skippedAlreadySent).toBe(1);
+    expect(sentMessages).toHaveLength(0);
+  });
+
+  it('handles partial recipient failure cleanly and leaves state untouched when all recipients fail', async () => {
+    const { hunt, editorId, addListing } = await seedDigestHunt({
+      name: 'M7 Failure Handling Hunt',
+      digestTimeLocal: '08:00',
+    });
+    const listing = await addListing({ title: 'Resilience Test Home', tier: 'strong', score: 85 });
+
+    // All fail -> status 'failed', notifiedAt remains null, lastDigestSentLocalDate remains null
+    const allFail = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender: {
+        async send() {
+          throw new Error('SMTP down');
+        },
+      },
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-01-15T13:05:00.000Z'),
+    });
+    expect(allFail.failed).toBe(1);
+    expect(allFail.sent).toBe(0);
+
+    const [listingAfterAllFail] = await db
+      .select()
+      .from(listings)
+      .where(eq(listings.id, listing.id));
+    expect(listingAfterAllFail?.notifiedAt).toBeNull();
+    const [huntAfterAllFail] = await db.select().from(houseHunts).where(eq(houseHunts.id, hunt.id));
+    expect(huntAfterAllFail?.lastDigestSentLocalDate).toBeNull();
+
+    // Partial failure (editor fails, owner & viewer succeed) -> still marks sent and updates date
+    const sentTo: string[] = [];
+    const partial = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender: {
+        async send(msg) {
+          const to = String(msg.to);
+          if (to.includes(editorId)) {
+            throw new Error('Single recipient bounced');
+          }
+          sentTo.push(to);
+          return { messageId: `ok-${sentTo.length}` };
+        },
+      },
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-01-15T13:05:00.000Z'),
+    });
+    expect(partial.sent).toBe(1);
+    expect(sentTo).toHaveLength(2);
+    expect(partial.results[0]).toMatchObject({
+      status: 'sent',
+      recipientsSent: 2,
+      recipientsFailed: 1,
+    });
+
+    const [listingAfterPartial] = await db
+      .select()
+      .from(listings)
+      .where(eq(listings.id, listing.id));
+    expect(listingAfterPartial?.notifiedAt).not.toBeNull();
+  });
+
+  it('skips concurrent digest sweep when hunt advisory lock is already held', async () => {
+    const { hunt, addListing } = await seedDigestHunt({
+      name: 'M7 Locked Digest Hunt',
+      digestTimeLocal: '08:00',
+    });
+    await addListing({ title: 'Locked Home', tier: 'strong', score: 85 });
+
+    let sendCalls = 0;
+    const outcome = await withHuntAdvisoryLock(db, hunt.id, async () => {
+      return runDigestWorker(db, {
+        huntId: hunt.id,
+        emailSender: {
+          async send() {
+            sendCalls += 1;
+            return { messageId: 'should-not-send' };
+          },
+        },
+        appBaseUrl,
+        emailActionSecret: digestSecret,
+        now: () => new Date('2027-01-15T13:05:00.000Z'),
+      });
+    });
+
+    expect(outcome.acquired).toBe(true);
+    if (outcome.acquired) {
+      expect(outcome.result.skippedLocked).toBe(1);
+      expect(outcome.result.sent).toBe(0);
+    }
+    expect(sendCalls).toBe(0);
+  });
+
+  it('delivers rendered React Email digest with RFC 8058 header to Mailpit', async () => {
+    const mailpitApiUrl = process.env.MAILPIT_API_URL ?? 'http://localhost:8025';
+    const smtpHost = process.env.SMTP_HOST ?? 'localhost';
+    const smtpPort = Number(process.env.SMTP_PORT ?? 1025);
+
+    const probe = await fetch(`${mailpitApiUrl}/api/v1/messages`).catch(() => null);
+    if (!probe?.ok) {
+      // Skip only when local Mailpit isn't running outside CI.
+      return;
+    }
+
+    const { hunt, ownerId, addListing } = await seedDigestHunt({
+      name: 'M7 Mailpit Smoke Hunt',
+      digestTimeLocal: '08:00',
+    });
+    await addListing({ title: 'Mailpit Verified Apartment', tier: 'strong', score: 90 });
+
+    const sender = new SmtpMailpitEmailSender({ host: smtpHost, port: smtpPort });
+    const summary = await runDigestWorker(db, {
+      huntId: hunt.id,
+      emailSender: sender,
+      appBaseUrl,
+      emailActionSecret: digestSecret,
+      now: () => new Date('2027-01-15T13:05:00.000Z'),
+    });
+    expect(summary.sent).toBe(1);
+
+    const listRes = await fetch(
+      `${mailpitApiUrl}/api/v1/search?query=${encodeURIComponent(`${ownerId}@example.com`)}`,
+    );
+    expect(listRes.ok).toBe(true);
+    const listJson = (await listRes.json()) as {
+      messages?: Array<{ ID: string; Subject: string }>;
+    };
+    const matched = listJson.messages?.[0];
+    expect(matched?.Subject).toContain('M7 Mailpit Smoke Hunt');
+
+    if (matched) {
+      const [msgRes, headersRes] = await Promise.all([
+        fetch(`${mailpitApiUrl}/api/v1/message/${matched.ID}`),
+        fetch(`${mailpitApiUrl}/api/v1/message/${matched.ID}/headers`),
+      ]);
+      expect(msgRes.ok).toBe(true);
+      expect(headersRes.ok).toBe(true);
+      const msgJson = (await msgRes.json()) as { HTML?: string };
+      const headersJson = (await headersRes.json()) as Record<string, string[]>;
+      expect(msgJson.HTML).toContain('Mailpit Verified Apartment');
+      expect(headersJson['List-Unsubscribe-Post']?.[0]).toBe('List-Unsubscribe=One-Click');
+      expect(headersJson['List-Unsubscribe']?.[0]).toMatch(
+        /^<https:\/\/housingscout\.test\/api\/email-actions\/unsubscribe\?token=/,
+      );
+    }
   });
 });
