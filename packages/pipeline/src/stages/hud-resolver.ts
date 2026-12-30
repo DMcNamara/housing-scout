@@ -80,6 +80,17 @@ const MUNICIPALITY_TO_COUNTY: Record<string, Record<string, string>> = {
     nyc: 'nyc',
     'new york': 'new york',
     'new york city': 'nyc',
+    // Lower Hudson NY
+    westchester: 'westchester',
+    yonkers: 'westchester',
+    'white plains': 'westchester',
+    'new rochelle': 'westchester',
+    'mount vernon': 'westchester',
+    rockland: 'rockland',
+    'spring valley': 'rockland',
+    nyack: 'rockland',
+    'new city': 'rockland',
+    haverstraw: 'rockland',
   },
   MA: {
     'greater boston': 'greater boston',
@@ -91,7 +102,6 @@ const MUNICIPALITY_TO_COUNTY: Record<string, Record<string, string>> = {
     malden: 'middlesex',
     newton: 'middlesex',
     waltham: 'middlesex',
-    lowell: 'middlesex',
     framingham: 'middlesex',
     brookline: 'norfolk',
     weymouth: 'norfolk',
@@ -103,7 +113,11 @@ const MUNICIPALITY_TO_COUNTY: Record<string, Record<string, string>> = {
     lynn: 'essex',
     salem: 'essex',
     plymouth: 'plymouth',
-    brockton: 'plymouth',
+    // Separate town-level HUD Metro FMR Areas (must not remap to parent counties)
+    lowell: 'lowell',
+    brockton: 'brockton',
+    lawrence: 'lawrence',
+    haverhill: 'haverhill',
   },
 };
 
@@ -165,15 +179,17 @@ function getCandidateJurisdictions(
   countyOrBorough?: string | null,
   municipality?: string | null,
 ): string[] {
+  // Emit municipality before county so New England town-level HUD FMR areas
+  // (e.g., Lowell, Brockton, Lawrence) take precedence over parent counties.
   const candidates: string[] = [];
-  if (countyOrBorough?.trim()) {
-    const norm = normalizePlace(countyOrBorough);
+  if (municipality?.trim()) {
+    const norm = normalizePlace(municipality);
     candidates.push(norm);
     const alias = resolveCountyAlias(state, norm);
     if (alias && alias !== norm) candidates.push(alias);
   }
-  if (municipality?.trim()) {
-    const norm = normalizePlace(municipality);
+  if (countyOrBorough?.trim()) {
+    const norm = normalizePlace(countyOrBorough);
     candidates.push(norm);
     const alias = resolveCountyAlias(state, norm);
     if (alias && alias !== norm) candidates.push(alias);
@@ -196,20 +212,16 @@ export function resolveStaticHudLimitsForLocation(params: {
     return { section8: null, mtspLihtc: null };
   }
   const candidates = getCandidateJurisdictions(state, params.countyOrBorough, params.municipality);
-  let section8: HudLimitSnapshot | null = null;
-  let mtspLihtc: HudLimitSnapshot | null = null;
 
   for (const candidate of candidates) {
-    if (!section8) {
-      section8 = findStaticRow(state, candidate, 'section_8', params.householdSize);
+    const section8 = findStaticRow(state, candidate, 'section_8', params.householdSize);
+    const mtspLihtc = findStaticRow(state, candidate, 'mtsp_lihtc', params.householdSize);
+    if (section8 || mtspLihtc) {
+      return { section8, mtspLihtc };
     }
-    if (!mtspLihtc) {
-      mtspLihtc = findStaticRow(state, candidate, 'mtsp_lihtc', params.householdSize);
-    }
-    if (section8 && mtspLihtc) break;
   }
 
-  return { section8, mtspLihtc };
+  return { section8: null, mtspLihtc: null };
 }
 
 /**
@@ -229,48 +241,48 @@ export async function loadHudLimitsForLocation(
     return { section8: null, mtspLihtc: null };
   }
   const candidates = getCandidateJurisdictions(state, params.countyOrBorough, params.municipality);
-  let section8: HudLimitSnapshot | null = null;
-  let mtspLihtc: HudLimitSnapshot | null = null;
 
   for (const candidate of candidates) {
-    if (!section8) {
-      const row = await lookupHudIncomeLimit(db, {
+    const [section8Row, mtspRow] = await Promise.all([
+      lookupHudIncomeLimit(db, {
         state,
         jurisdiction: candidate,
         program: 'section_8',
         householdSize: params.householdSize,
-      });
-      if (row) {
-        section8 = {
-          areaName: row.areaName,
-          state: row.state,
-          fiscalYear: row.fiscalYear,
-          program: row.program,
-          householdSize: row.householdSize,
-          limitsByAmiPercent: row.limitsByAmiPercent,
-        };
-      }
-    }
-    if (!mtspLihtc) {
-      const row = await lookupHudIncomeLimit(db, {
+      }),
+      lookupHudIncomeLimit(db, {
         state,
         jurisdiction: candidate,
         program: 'mtsp_lihtc',
         householdSize: params.householdSize,
-      });
-      if (row) {
-        mtspLihtc = {
-          areaName: row.areaName,
-          state: row.state,
-          fiscalYear: row.fiscalYear,
-          program: row.program,
-          householdSize: row.householdSize,
-          limitsByAmiPercent: row.limitsByAmiPercent,
-        };
-      }
+      }),
+    ]);
+
+    if (section8Row || mtspRow) {
+      return {
+        section8: section8Row
+          ? {
+              areaName: section8Row.areaName,
+              state: section8Row.state,
+              fiscalYear: section8Row.fiscalYear,
+              program: section8Row.program,
+              householdSize: section8Row.householdSize,
+              limitsByAmiPercent: section8Row.limitsByAmiPercent,
+            }
+          : null,
+        mtspLihtc: mtspRow
+          ? {
+              areaName: mtspRow.areaName,
+              state: mtspRow.state,
+              fiscalYear: mtspRow.fiscalYear,
+              program: mtspRow.program,
+              householdSize: mtspRow.householdSize,
+              limitsByAmiPercent: mtspRow.limitsByAmiPercent,
+            }
+          : null,
+      };
     }
-    if (section8 && mtspLihtc) break;
   }
 
-  return { section8, mtspLihtc };
+  return { section8: null, mtspLihtc: null };
 }

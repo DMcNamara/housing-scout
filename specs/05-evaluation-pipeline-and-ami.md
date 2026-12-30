@@ -169,8 +169,9 @@ HUD statutory income caps are non-linear due to high-housing-cost adjustments, s
 
 ### 6.2 Phased HUD Implementation (v1 Static Seed -> v2 Automated `AmiLookupService`)
 1. **v1 Static Seed (`packages/db/src/seed/hud-fy2026.ts`):**
-   - Pre-populates `hud_income_limits` for **Nassau-Suffolk, NY HUD Metro FMR Area**, **New York, NY HUD Metro FMR Area** (Queens, Brooklyn, NYC), and **Boston-Cambridge-Quincy / Eastern MA HUD Metro FMR Areas** across household sizes `1..8` and programs (`section_8`, `mtsp_lihtc`).
-   - Enables exact, zero-latency statutory eligibility checks in v1 without external HUD API calls.
+   - Pre-populates `hud_income_limits` (88 rows, household sizes `1..8`) for the 3 core metros with both `section_8` and `mtsp_lihtc`—**Nassau-Suffolk, NY (`METRO35620MM5380`)**, **New York, NY (`METRO35620MM5600`)**, and **Boston-Cambridge-Quincy, MA-NH (`METRO14460MM1120`)**—plus adjacent `mtsp_lihtc` areas: **Brockton, MA (`METRO14460MM1200`)**, **Lowell, MA (`METRO14460MM4560`)**, **Lawrence, MA-NH (`METRO14460MM4160`)**, **Westchester County, NY (`METRO48325M48325`)**, and **Rockland, NY (`METRO40525M40525`)**.
+   - `mtsp_lihtc` limits use the exact official `MTSP2026` 50%/60% figures and exact IRS/HUD multipliers (without `$50` rounding distortion; MTSP `80%` is `1.6 × 50%` rather than Section 8's capped `li80`). Regular 2026 MTSP limits are used for areas designated `HERA Special`.
+   - Enables exact, zero-latency statutory eligibility checks in v1 without external HUD API calls, with town-level MA HUD FMR areas taking precedence over parent counties.
 2. **v2 Automated Sync (`AmiLookupService`):**
    - Integrates with the HUD User Datasets API across Section 8 Income Limits (`GET /il/data/{entityid}?updated=2025`) and Multifamily Tax Subsidy / LIHTC Limits (`GET /mtspil/data/{entityid}?updated=2025`) authenticated via HUD Bearer token (`<= 60 req/min`) to auto-refresh annual schedules and expand nationwide county/metro coverage.
 3. **Zero-Leakage Privacy Invariant:**

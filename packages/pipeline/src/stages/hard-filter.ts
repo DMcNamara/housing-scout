@@ -76,7 +76,7 @@ function selectHudSchedule(
   if (isLotteryOrNonStandard) {
     return hudLimits.mtspLihtc ?? hudLimits.section8;
   }
-  return hudLimits.mtspLihtc ?? hudLimits.section8;
+  return hudLimits.section8 ?? hudLimits.mtspLihtc;
 }
 
 interface AmiCapCheckResult {
