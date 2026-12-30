@@ -11,16 +11,20 @@ import { z } from 'zod';
 import { generateStructuredObject, type StructuredObjectRunner } from './client.js';
 import { getLlmModelReasoning } from './config.js';
 
+// Avoid `.min`/`.max` string and array bounds in the schema sent to Gemini structured outputs;
+// large nested JSON Schema bounds exceed Gemini's serving state limit (400 INVALID_ARGUMENT).
+// All length and item-count limits are enforced in `normalizeSynthesizedDoc` and
+// `HouseHuntMemoryDocSchema.parse()`.
 export const SynthesizedPreferencesRuleSchema = z.object({
-  ruleId: z.string().min(1).max(80),
+  ruleId: z.string(),
   category: z.enum(MEMORY_RULE_CATEGORIES),
-  statement: z.string().min(1).max(200),
-  rationale: z.string().max(400).optional(),
+  statement: z.string(),
+  rationale: z.string().optional(),
 });
 
 export const SynthesizedPreferencesOutputSchema = z.object({
-  narrativeSummary: z.string().min(1).max(1500),
-  rules: z.array(SynthesizedPreferencesRuleSchema).max(MAX_MEMORY_RULES),
+  narrativeSummary: z.string(),
+  rules: z.array(SynthesizedPreferencesRuleSchema),
 });
 export type SynthesizedPreferencesOutput = z.infer<typeof SynthesizedPreferencesOutputSchema>;
 
@@ -91,26 +95,29 @@ function normalizeSynthesizedDoc(
   updatedAtIso: string,
 ): HouseHuntMemoryDoc {
   const usedIds = new Set<string>();
-  const rules = output.rules.slice(0, MAX_MEMORY_RULES).map((rule, index) => {
-    const baseId = slugifyRuleId(rule.ruleId, index);
-    let uniqueId = baseId;
-    let suffix = 2;
-    while (usedIds.has(uniqueId)) {
-      const suffixText = `-${suffix}`;
-      uniqueId = `${baseId.slice(0, 80 - suffixText.length)}${suffixText}`;
-      suffix += 1;
-    }
-    usedIds.add(uniqueId);
+  const rules = output.rules
+    .filter((rule) => rule.statement.trim().length > 0)
+    .slice(0, MAX_MEMORY_RULES)
+    .map((rule, index) => {
+      const baseId = slugifyRuleId(rule.ruleId, index);
+      let uniqueId = baseId;
+      let suffix = 2;
+      while (usedIds.has(uniqueId)) {
+        const suffixText = `-${suffix}`;
+        uniqueId = `${baseId.slice(0, 80 - suffixText.length)}${suffixText}`;
+        suffix += 1;
+      }
+      usedIds.add(uniqueId);
 
-    const rationale = rule.rationale?.trim();
-    return {
-      ruleId: uniqueId,
-      category: rule.category,
-      statement: rule.statement.trim().slice(0, 200),
-      ...(rationale ? { rationale: rationale.slice(0, 400) } : {}),
-      updatedAt: updatedAtIso,
-    };
-  });
+      const rationale = rule.rationale?.trim();
+      return {
+        ruleId: uniqueId,
+        category: rule.category,
+        statement: rule.statement.trim().slice(0, 200),
+        ...(rationale ? { rationale: rationale.slice(0, 400) } : {}),
+        updatedAt: updatedAtIso,
+      };
+    });
 
   return HouseHuntMemoryDocSchema.parse({
     narrativeSummary: output.narrativeSummary.trim().slice(0, 1500),

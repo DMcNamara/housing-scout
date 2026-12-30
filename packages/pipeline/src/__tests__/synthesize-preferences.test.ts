@@ -4,12 +4,13 @@ import {
   type StructuredCriteria,
 } from '@housing-scout/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { z } from 'zod';
+import { z } from 'zod';
 import type { GenerateStructuredObjectOptions, StructuredObjectRunner } from '../llm/client.js';
 import { shouldRecordLlmTelemetryIo } from '../llm/config.js';
 import {
   buildPreferencesSynthesisPrompt,
   type SynthesizedPreferencesOutput,
+  SynthesizedPreferencesOutputSchema,
   synthesizePreferences,
 } from '../llm/synthesize-preferences.js';
 
@@ -164,5 +165,12 @@ describe('synthesizePreferences (M3 privacy boundary & AI SDK v7 contract)', () 
 
     expect(seenModelId).toBe('custom-reasoning-model');
     expect(result.preferencesDoc.rules).toHaveLength(MAX_MEMORY_RULES);
+  });
+
+  it('omits large JSON Schema length and array bounds that exceed Gemini serving limits', () => {
+    const jsonSchema = JSON.stringify(z.toJSONSchema(SynthesizedPreferencesOutputSchema));
+    expect(jsonSchema).not.toContain('"maxLength"');
+    expect(jsonSchema).not.toContain('"minLength"');
+    expect(jsonSchema).not.toContain('"maxItems"');
   });
 });
