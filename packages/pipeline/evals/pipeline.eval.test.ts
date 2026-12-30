@@ -143,6 +143,11 @@ function checkExpectedFields(fixture: EvalFixture, result: EvaluateCandidateResu
 }
 
 describe('M4 Synthetic Evaluation Suite (Live Gemini Stage 1 + Hard Filter + Stage 2)', () => {
+  /**
+   * Runs the live 18-fixture evaluation harness against Stage 1, the deterministic Hard Filter Gate, and Stage 2 to verify extraction accuracy, zero false rejections, prompt-injection resilience, tier separation, and income privacy.
+   * @see ../../../specs/05-evaluation-pipeline-and-ami.md#5-synthetic-evaluation-harness-packagespipelineevals
+   * @see ../../../specs/09-milestones-and-tasks.md#m4--two-stage-evaluation-pipeline-hard-filters--synthetic-eval-harness
+   */
   it('meets >=90% extraction accuracy, 0 false hard-filter rejections, 100% prompt-injection resilience, tier separation & zero income leakage', async () => {
     loadEnvIfNeeded();
     if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()) {

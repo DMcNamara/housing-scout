@@ -90,6 +90,10 @@ function makeCriteria(overrides: Partial<StructuredCriteria> = {}): StructuredCr
 }
 
 describe('verifyExtractedFeatureQuotes', () => {
+  /**
+   * Verifies quote grounding keeps high confidence for verbatim quotes and downgrades missing or fabricated quotes to low.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#23-quote-verification-before-hard-rejection
+   */
   it('keeps high confidence for grounded quotes and downgrades fabricated or missing quotes to low', () => {
     const rawText =
       '1-bedroom apartment. Rent is $1,500 per month. No pets allowed. Available immediately.';
@@ -105,6 +109,10 @@ describe('verifyExtractedFeatureQuotes', () => {
     expect(verified.downgradedFields).toEqual(['petsAllowed', 'hasParking']);
   });
 
+  /**
+   * Verifies ungrounded high-confidence attributes are downgraded and never trigger hard-filter rejection.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#23-quote-verification-before-hard-rejection
+   */
   it('never hard-rejects on a hallucinated high-confidence quote', () => {
     const rawText = 'Bright 1-bedroom apartment in Mineola, NY. $1,500/month.';
     const features = makeFeatures({
@@ -138,6 +146,10 @@ describe('verifyExtractedFeatureQuotes', () => {
 });
 
 describe('Deterministic 8-rule Hard Filter Gate', () => {
+  /**
+   * Verifies Rule 1 (`CLOSED_OR_PAST_DEADLINE`) evaluates lottery deadlines through 23:59:59 in the hunt's local IANA timezone.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   */
   it('Rule 1: respects 11:59 PM EST local deadline boundary and rejects only after local midnight', () => {
     const rawText = 'Lottery open. Apply by 2027-01-15.';
     const features = makeFeatures({
@@ -170,6 +182,10 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     expect(expired.rejectRuleCode).toBe('CLOSED_OR_PAST_DEADLINE');
   });
 
+  /**
+   * Verifies Rule 1 (`CLOSED_OR_PAST_DEADLINE`) rejects closed listings and honors `includeWaitlistsAndLotteries = false`.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   */
   it('Rule 1: rejects closed listings and respects includeWaitlistsAndLotteries = false', () => {
     const closed = evaluateHardFilters({
       criteria: makeCriteria(),
@@ -204,6 +220,10 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     expect(waitlistExcluded.rejectRuleCode).toBe('CLOSED_OR_PAST_DEADLINE');
   });
 
+  /**
+   * Verifies Rule 2 (`OVER_MAX_RENT`) conditional 10% utility buffer and rent-ceiling skip for voucher holders without a payment standard.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   */
   it('Rule 2: applies 10% utility buffer only when utilities are included or unknown, and skips rent ceiling for vouchers without payment standard', () => {
     // $1,720 > $1,600, but <= $1,600 * 1.10 ($1,760)
     const unknownUtils = evaluateHardFilters({
@@ -245,6 +265,10 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     expect(voucherSkip.passed).toBe(true);
   });
 
+  /**
+   * Verifies Rule 3 (`TOO_FEW_BEDROOMS`) and multi-unit offering evaluation reject only when every offering fails.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   */
   it('Rule 3 & multi-unit offerings: passes when at least 1 offering meets bedroom/rent/income criteria', () => {
     const rawText = 'Studio $1,400. 1-bedroom $1,550. Available immediately.';
     const result = evaluateHardFilters({
@@ -286,6 +310,10 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     expect(allStudios.rejectRuleCode).toBe('TOO_FEW_BEDROOMS');
   });
 
+  /**
+   * Verifies Rule 4 (`INELIGIBLE_AGE_RESTRICTION`) enforces unambiguous `ageTier` brackets and passes through `unspecified`.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   */
   it('Rule 4: enforces unambiguous ageTier brackets and passes through when unspecified', () => {
     const rawText = '1-bedroom $1,500 available immediately. Must be 62 or older.';
     const ageFeatures = makeFeatures({
@@ -330,6 +358,11 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     ).toBe(true);
   });
 
+  /**
+   * Verifies Rule 5 (`INELIGIBLE_INCOME_OR_AMI`) statutory FY 2026 HUD dollar caps, monotonic safe bounds for unseeded AMI bands, and voucher minimum-income exemption.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#6-eligibility--hud-ami-progression-v1---v2-amilookupservice
+   */
   it('Rule 5: enforces FY 2026 non-linear HUD dollar caps, unseeded AMI monotonic bounds, and voucher min-income exemption', () => {
     const nassauLimits = resolveStaticHudLimitsForLocation({
       state: 'NY',
@@ -446,6 +479,10 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     ).toBe(true);
   });
 
+  /**
+   * Verifies Rule 6 (`PETS_PROHIBITED`) exempts service and emotional support animals under Fair Housing rules.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   */
   it('Rule 6: exempts service/ESA animals from PETS_PROHIBITED under Fair Housing law', () => {
     const rawText = '1-bedroom $1,500 available immediately. No pets allowed.';
     const features = makeFeatures({
@@ -475,6 +512,10 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     ).toBe(true);
   });
 
+  /**
+   * Verifies Rule 7 (`INACCESSIBLE_OR_MISSING_REQUIRED_FEATURE`) blocks walk-ups without elevators while keeping `adaBathroomRequired` as a verification question.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   */
   it('Rule 7: blocks walkups/non-step-free/no-parking while keeping adaBathroomRequired as verify question', () => {
     const walkup = evaluateHardFilters({
       criteria: makeCriteria({
@@ -512,6 +553,10 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     expect(adaCheck.mandatoryVerifyQuestions.some((q) => /bathroom/i.test(q))).toBe(true);
   });
 
+  /**
+   * Verifies Rule 8 (`OUT_OF_JURISDICTION`) distinguishes Suffolk NY from Suffolk MA and passes through unresolved locations.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#3-deterministic-hard-filter-gate-pure-typescript-zero-llm-cost
+   */
   it('Rule 8: distinguishes Suffolk NY vs Suffolk MA and passes through unknown locations', () => {
     const criteria = makeCriteria({
       jurisdictions: [{ state: 'NY', countyOrBorough: 'Suffolk' }],
