@@ -222,17 +222,17 @@ describe('PostgreSQL 18 schema, constraints, indexes, FK policy & HUD seed', () 
   });
 
   describe('HUD FY 2026 seed & lookup', () => {
-    it('seeds 48 FY 2026 HUD rows idempotently', async () => {
+    it('seeds 88 FY 2026 HUD rows idempotently', async () => {
       const firstCount = await seedHudFy2026(db);
       const secondCount = await seedHudFy2026(db);
-      expect(firstCount).toBe(48);
-      expect(secondCount).toBe(48);
+      expect(firstCount).toBe(88);
+      expect(secondCount).toBe(88);
 
       const [countRow] = await db
         .select({ total: sql<number>`count(*)::int` })
         .from(hudIncomeLimits)
         .where(eq(hudIncomeLimits.fiscalYear, 2026));
-      expect(assertPresent(countRow, 'HUD FY 2026 count row').total).toBe(48);
+      expect(assertPresent(countRow, 'HUD FY 2026 count row').total).toBe(88);
 
       const nassau1 = await lookupHudIncomeLimit(db, {
         state: 'NY',
@@ -245,6 +245,17 @@ describe('PostgreSQL 18 schema, constraints, indexes, FK policy & HUD seed', () 
       expect(nassau1?.limitsByAmiPercent['50']).toBe(57_550);
       expect(nassau1?.limitsByAmiPercent['80']).toBe(89_700);
 
+      const nassauMtsp1 = await lookupHudIncomeLimit(db, {
+        state: 'NY',
+        jurisdiction: 'Nassau County',
+        program: 'mtsp_lihtc',
+        householdSize: 1,
+      });
+      expect(nassauMtsp1?.limitsByAmiPercent['30']).toBe(34_530);
+      expect(nassauMtsp1?.limitsByAmiPercent['50']).toBe(57_550);
+      expect(nassauMtsp1?.limitsByAmiPercent['60']).toBe(69_060);
+      expect(nassauMtsp1?.limitsByAmiPercent['80']).toBe(92_080);
+
       const queens1 = await lookupHudIncomeLimit(db, {
         state: 'NY',
         jurisdiction: 'Queens',
@@ -254,6 +265,14 @@ describe('PostgreSQL 18 schema, constraints, indexes, FK policy & HUD seed', () 
       expect(queens1?.medianFamilyIncomeUsd).toBe(104_300);
       expect(queens1?.limitsByAmiPercent['30']).toBe(35_650);
       expect(queens1?.limitsByAmiPercent['50']).toBe(59_400);
+
+      const queensMtsp1 = await lookupHudIncomeLimit(db, {
+        state: 'NY',
+        jurisdiction: 'Queens',
+        program: 'mtsp_lihtc',
+        householdSize: 1,
+      });
+      expect(queensMtsp1?.limitsByAmiPercent['60']).toBe(71_280);
 
       const boston1 = await lookupHudIncomeLimit(db, {
         state: 'MA',
@@ -268,6 +287,59 @@ describe('PostgreSQL 18 schema, constraints, indexes, FK policy & HUD seed', () 
       expect(boston1?.limitsByAmiPercent['100']).toBe(120_000);
       expect(boston1?.limitsByAmiPercent['120']).toBe(144_000);
       expect(boston1?.limitsByAmiPercent['130']).toBe(156_000);
+
+      const boston2 = await lookupHudIncomeLimit(db, {
+        state: 'MA',
+        jurisdiction: 'Boston',
+        program: 'mtsp_lihtc',
+        householdSize: 2,
+      });
+      expect(boston2?.limitsByAmiPercent['60']).toBe(82_320);
+
+      const brockton1 = await lookupHudIncomeLimit(db, {
+        state: 'MA',
+        jurisdiction: 'Brockton',
+        program: 'mtsp_lihtc',
+        householdSize: 1,
+      });
+      expect(brockton1?.hudAreaEntityId).toBe('METRO14460MM1200');
+      expect(brockton1?.limitsByAmiPercent['50']).toBe(47_150);
+
+      const lowell1 = await lookupHudIncomeLimit(db, {
+        state: 'MA',
+        jurisdiction: 'Lowell',
+        program: 'mtsp_lihtc',
+        householdSize: 1,
+      });
+      expect(lowell1?.hudAreaEntityId).toBe('METRO14460MM4560');
+      expect(lowell1?.limitsByAmiPercent['50']).toBe(50_050);
+
+      const lawrence1 = await lookupHudIncomeLimit(db, {
+        state: 'MA',
+        jurisdiction: 'Lawrence',
+        program: 'mtsp_lihtc',
+        householdSize: 1,
+      });
+      expect(lawrence1?.hudAreaEntityId).toBe('METRO14460MM4160');
+      expect(lawrence1?.limitsByAmiPercent['50']).toBe(48_100);
+
+      const westchester1 = await lookupHudIncomeLimit(db, {
+        state: 'NY',
+        jurisdiction: 'Westchester County',
+        program: 'mtsp_lihtc',
+        householdSize: 1,
+      });
+      expect(westchester1?.hudAreaEntityId).toBe('METRO48325M48325');
+      expect(westchester1?.limitsByAmiPercent['60']).toBe(71_280);
+
+      const rockland1 = await lookupHudIncomeLimit(db, {
+        state: 'NY',
+        jurisdiction: 'Rockland County',
+        program: 'mtsp_lihtc',
+        householdSize: 1,
+      });
+      expect(rockland1?.hudAreaEntityId).toBe('METRO40525M40525');
+      expect(rockland1?.limitsByAmiPercent['60']).toBe(71_280);
     });
 
     it.each([
@@ -286,16 +358,16 @@ describe('PostgreSQL 18 schema, constraints, indexes, FK policy & HUD seed', () 
       { state: 'NY', jurisdiction: 'richmond', expectedArea: 'METRO35620MM5600' },
       { state: 'NY', jurisdiction: 'putnam', expectedArea: 'METRO35620MM5600' },
       { state: 'NY', jurisdiction: 'nyc', expectedArea: 'METRO35620MM5600' },
-      { state: 'MA', jurisdiction: 'suffolk', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'Suffolk County', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'middlesex', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'norfolk', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'essex', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'plymouth', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'boston', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'cambridge', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'quincy', expectedArea: 'METRO14460M14460' },
-      { state: 'MA', jurisdiction: 'greater boston', expectedArea: 'METRO14460M14460' },
+      { state: 'MA', jurisdiction: 'suffolk', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'Suffolk County', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'middlesex', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'norfolk', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'essex', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'plymouth', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'boston', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'cambridge', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'quincy', expectedArea: 'METRO14460MM1120' },
+      { state: 'MA', jurisdiction: 'greater boston', expectedArea: 'METRO14460MM1120' },
     ])(
       'resolves HUD alias "$jurisdiction" ($state) to $expectedArea',
       async ({ state, jurisdiction, expectedArea }) => {
@@ -353,7 +425,7 @@ describe('PostgreSQL 18 schema, constraints, indexes, FK policy & HUD seed', () 
       );
       expect(suffolkNy.id).not.toBe(suffolkMa.id);
       expect(suffolkNy.hudAreaEntityId).toBe('METRO35620MM5380');
-      expect(suffolkMa.hudAreaEntityId).toBe('METRO14460M14460');
+      expect(suffolkMa.hudAreaEntityId).toBe('METRO14460MM1120');
 
       const section8 = assertPresent(
         await lookupHudIncomeLimit(db, {

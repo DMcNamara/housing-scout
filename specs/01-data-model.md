@@ -269,11 +269,11 @@ Stores statutory annual household income limits (in USD) so deterministic AMI el
 | `program` | `text` | `NOT NULL` | `CHECK (program IN ('section_8', 'mtsp_lihtc'))` |
 | `household_size` | `integer` | `NOT NULL` | `CHECK (household_size >= 1 AND household_size <= 8)` |
 | `median_family_income_usd` | `integer` | `NOT NULL` | Nominal area MFI (reference only; never multiplied linearly!) |
-| `limits_by_ami_percent` | `jsonb` | `NOT NULL` | Statutory dollar caps keyed by AMI band, e.g., `{ "30": 34550, "40": 46050, "50": 57550, "60": 69050, "70": 80550, "80": 89700, "100": 115100, "120": 138100, "130": 149650 }` (MTSP/LIHTC seeds `30/40/50/60/70/80/100/120/130`; Section 8 seeds `30/50/80`) |
+| `limits_by_ami_percent` | `jsonb` | `NOT NULL` | Statutory dollar caps keyed by AMI band, e.g., `{ "30": 34530, "40": 46040, "50": 57550, "60": 69060, "70": 80570, "80": 92080, "100": 115100, "120": 138120, "130": 149630 }` (MTSP/LIHTC seeds `30/40/50/60/70/80/100/120/130` using exact official `MTSP2026` 50%/60% limits and IRS/HUD ratios; Section 8 seeds `30/50/80`) |
 | `updated_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 
 - **Constraints:** `UNIQUE (hud_area_entity_id, fiscal_year, program, household_size)`
-- **v1 Static Seed:** Pre-populated via deterministic seed data in `packages/db/src/seed/hud-fy2026.ts` covering Nassau-Suffolk, NYC Metro (Queens/Brooklyn/NYC), and Greater Boston / Eastern MA HUD Metro FMR Areas.
+- **v1 Static Seed:** Pre-populated via deterministic seed data in `packages/db/src/seed/hud-fy2026.ts` (88 rows) covering the 3 core metros (`section_8` + `mtsp_lihtc`: Nassau-Suffolk, New York/Queens/Brooklyn, Boston-Cambridge-Quincy `METRO14460MM1120`) plus adjacent Eastern MA (`Brockton`, `Lowell`, `Lawrence`) and Lower Hudson NY (`Westchester`, `Rockland`) `mtsp_lihtc` areas.
 
 ## 5. Storage Retention Policy (Neon 500 MB Guardrail)
 

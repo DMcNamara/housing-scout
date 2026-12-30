@@ -411,7 +411,7 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
     expect(overIncome.passed).toBe(false);
     expect(overIncome.rejectRuleCode).toBe('INELIGIBLE_INCOME_OR_AMI');
 
-    // Unseeded 55% AMI band (between 50%=$57,550 and 60%=$69,050): $62,000 must VERIFY (pass through)!
+    // Unseeded 55% AMI band (between 50%=$57,550 and 60%=$69,060): $62,000 must VERIFY (pass through)!
     const ami55Text = '1-bedroom $1,500 available immediately. 55% AMI income restricted.';
     const ami55Features = makeFeatures({
       unitOfferings: [makeOffering({ amiTiers: cf([55], 'high', '55% AMI') })],
@@ -477,6 +477,109 @@ describe('Deterministic 8-rule Hard Filter Gate', () => {
         timezone: 'America/New_York',
       }).passed,
     ).toBe(true);
+  });
+
+  /**
+   * Verifies Rule 5 selects official MTSP limits for lotteries vs Section 8 limits for non-lotteries and prefers New England town-level HUD FMR areas over parent counties.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#6-eligibility--hud-ami-progression-v1---v2-amilookupservice
+   */
+  it('Rule 5: distinguishes MTSP vs Section 8 80% caps and applies town-level MA HUD precedence', () => {
+    const nassauLimits = resolveStaticHudLimitsForLocation({
+      state: 'NY',
+      municipality: 'Mineola',
+      householdSize: 1,
+    });
+    expect(nassauLimits.section8?.limitsByAmiPercent['80']).toBe(89_700);
+    expect(nassauLimits.mtspLihtc?.limitsByAmiPercent['80']).toBe(92_080);
+    expect(nassauLimits.mtspLihtc?.limitsByAmiPercent['60']).toBe(69_060);
+
+    const lotteryText = 'Lottery open. 1-bedroom $1,500. 80% AMI income restricted.';
+    const lotteryFeatures = makeFeatures({
+      unitOfferings: [makeOffering({ amiTiers: cf([80], 'high', '80% AMI') })],
+      eligibility: {
+        isIncomeRestricted: cf(true, 'high', 'income restricted'),
+        ageRestrictedMin: cf(null, 'unknown', null),
+        acceptsVouchers: cf(null, 'unknown', null),
+      },
+      availability: {
+        type: cf('lottery', 'high', 'Lottery open'),
+        availableDate: cf(null, 'unknown', null),
+        applicationDeadline: cf(null, 'unknown', null),
+      },
+    });
+    // $90,500 passes lottery under MTSP 80% cap ($92,080)
+    expect(
+      evaluateHardFilters({
+        criteria: makeCriteria({
+          eligibility: { ...makeCriteria().eligibility, annualGrossIncomeUsd: 90_500 },
+        }),
+        features: lotteryFeatures,
+        rawText: lotteryText,
+        timezone: 'America/New_York',
+        location: { state: 'NY', municipality: 'Mineola' },
+      }).passed,
+    ).toBe(true);
+
+    const nonLotteryText = '1-bedroom $1,500 available immediately. 80% AMI income restricted.';
+    const nonLotteryFeatures = makeFeatures({
+      unitOfferings: [makeOffering({ amiTiers: cf([80], 'high', '80% AMI') })],
+      eligibility: lotteryFeatures.eligibility,
+    });
+    // $90,500 fails non-lottery under Section 8 80% cap ($89,700)
+    expect(
+      evaluateHardFilters({
+        criteria: makeCriteria({
+          eligibility: { ...makeCriteria().eligibility, annualGrossIncomeUsd: 90_500 },
+        }),
+        features: nonLotteryFeatures,
+        rawText: nonLotteryText,
+        timezone: 'America/New_York',
+        location: { state: 'NY', municipality: 'Mineola' },
+      }).rejectRuleCode,
+    ).toBe('INELIGIBLE_INCOME_OR_AMI');
+
+    // Lowell (Middlesex County) resolves to Lowell HUD Metro FMR Area, never Boston Section 8
+    const lowellLimits = resolveStaticHudLimitsForLocation({
+      state: 'MA',
+      countyOrBorough: 'Middlesex',
+      municipality: 'Lowell',
+      householdSize: 1,
+    });
+    expect(lowellLimits.section8).toBeNull();
+    expect(lowellLimits.mtspLihtc?.areaName).toBe('Lowell, MA HUD Metro FMR Area');
+    expect(lowellLimits.mtspLihtc?.limitsByAmiPercent['50']).toBe(50_050);
+    expect(lowellLimits.mtspLihtc?.limitsByAmiPercent['60']).toBe(60_060);
+
+    const lowellText = '1-bedroom $1,500 available immediately. 50% AMI income restricted.';
+    const lowellFeatures = makeFeatures({
+      unitOfferings: [makeOffering({ amiTiers: cf([50], 'high', '50% AMI') })],
+      eligibility: lotteryFeatures.eligibility,
+    });
+    expect(
+      evaluateHardFilters({
+        criteria: makeCriteria({
+          jurisdictions: [
+            { state: 'MA', countyOrBorough: 'Middlesex', municipalities: ['Lowell'] },
+          ],
+          eligibility: { ...makeCriteria().eligibility, annualGrossIncomeUsd: 55_000 },
+        }),
+        features: lowellFeatures,
+        rawText: lowellText,
+        timezone: 'America/New_York',
+        location: { state: 'MA', countyOrBorough: 'Middlesex', municipality: 'Lowell' },
+      }).rejectRuleCode,
+    ).toBe('INELIGIBLE_INCOME_OR_AMI');
+
+    // Brockton (Plymouth County) resolves to Brockton HUD Metro FMR Area
+    const brocktonLimits = resolveStaticHudLimitsForLocation({
+      state: 'MA',
+      countyOrBorough: 'Plymouth',
+      municipality: 'Brockton',
+      householdSize: 1,
+    });
+    expect(brocktonLimits.section8).toBeNull();
+    expect(brocktonLimits.mtspLihtc?.areaName).toBe('Brockton, MA HUD Metro FMR Area');
+    expect(brocktonLimits.mtspLihtc?.limitsByAmiPercent['50']).toBe(47_150);
   });
 
   /**
