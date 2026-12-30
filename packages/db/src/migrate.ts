@@ -8,10 +8,32 @@ const DEFAULT_MIGRATIONS_FOLDER = path.resolve(
   '../drizzle',
 );
 
+import type pg from 'pg';
+
+const MIGRATION_LOCK_KEY = 'housing_scout_migrate';
+
 export async function migrateDatabase(
   db: Database,
   migrationsFolder: string = DEFAULT_MIGRATIONS_FOLDER,
 ): Promise<void> {
+  // Drizzle's `drizzle(pool, ...)` attaches `$client` to the returned instance
+  // (though it isn't declared on `NodePgDatabase<TSchema>` itself).
+  const candidate = (db as Database & { $client?: unknown }).$client;
+  if (candidate && typeof candidate === 'object' && 'connect' in candidate) {
+    const pool = candidate as pg.Pool;
+    const lockConn = await pool.connect();
+    try {
+      await lockConn.query('SELECT pg_advisory_lock(hashtext($1))', [MIGRATION_LOCK_KEY]);
+      try {
+        await migrate(db, { migrationsFolder });
+      } finally {
+        await lockConn.query('SELECT pg_advisory_unlock(hashtext($1))', [MIGRATION_LOCK_KEY]);
+      }
+    } finally {
+      lockConn.release();
+    }
+    return;
+  }
   await migrate(db, { migrationsFolder });
 }
 

@@ -1,3 +1,4 @@
+export { and, desc, eq, inArray, sql } from 'drizzle-orm';
 export * from './client.js';
 export * from './helpers.js';
 export * from './migrate.js';

@@ -23,6 +23,11 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      mailpit:
+        image: axllent/mailpit:latest
+        ports:
+          - 1025:1025
+          - 8025:8025
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -53,6 +58,9 @@ jobs:
       - name: Integration tests
         env:
           TEST_DATABASE_URL: postgres://housing:housing@localhost:5432/housing_scout_test
+          SMTP_HOST: localhost
+          SMTP_PORT: "1025"
+          MAILPIT_API_URL: http://localhost:8025
         run: pnpm test:integration
 
   docker:

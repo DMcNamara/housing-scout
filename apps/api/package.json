@@ -7,15 +7,29 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
-    "start": "node dist/server.js"
+    "start": "node --import ./dist/instrument.js ./dist/server.js"
   },
   "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@fastify/otel": "^1.0.3",
     "@fastify/static": "^11.0.0",
     "@housing-scout/db": "workspace:*",
     "@housing-scout/pipeline": "workspace:*",
     "@housing-scout/shared": "workspace:*",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/auto-instrumentations-node": "^0.85.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.303.0",
+    "@opentelemetry/sdk-node": "^0.303.0",
+    "@opentelemetry/sdk-trace-base": "^2.12.0",
+    "@sentry/node": "^11.29.0",
+    "better-auth": "^1.7.32",
     "fastify": "^5.12.10",
     "fastify-type-provider-zod": "^7.0.0",
+    "nodemailer": "^11.4.1",
+    "resend": "^6.51.2",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^8.0.2"
   }
 }

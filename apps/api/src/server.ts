@@ -2,11 +2,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkDbHealth, createDb, createPool } from '@housing-scout/db';
 import { buildApp } from './app.js';
+import { createAuth } from './auth.js';
+import { shutdownTelemetry } from './instrument.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const HOST = process.env.HOST ?? '0.0.0.0';
 const DATABASE_URL =
   process.env.DATABASE_URL ?? 'postgres://housing:housing@localhost:5432/housing_scout';
+const BETTER_AUTH_URL = process.env.BETTER_AUTH_URL ?? `http://localhost:${PORT}`;
+const BETTER_AUTH_SECRET = process.env.BETTER_AUTH_SECRET ?? 'dev-only-change-me-32-bytes-minimum';
 const STATIC_DIST_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../web/dist',
@@ -14,9 +18,15 @@ const STATIC_DIST_DIR = path.resolve(
 
 const pool = createPool(DATABASE_URL);
 const db = createDb(pool);
+const auth = createAuth({
+  db,
+  baseURL: BETTER_AUTH_URL,
+  secret: BETTER_AUTH_SECRET,
+});
 
 const app = await buildApp({
   checkHealth: () => checkDbHealth(db),
+  auth,
   staticDistDir: STATIC_DIST_DIR,
   logger: true,
 });
@@ -24,6 +34,7 @@ const app = await buildApp({
 async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, 'Shutting down gracefully...');
   await app.close();
+  await shutdownTelemetry();
   await pool.end();
   process.exit(0);
 }
