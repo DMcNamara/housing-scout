@@ -18,9 +18,9 @@ import {
   promoteAllowedEmailsForUser,
 } from '../auth.js';
 import { SmtpMailpitEmailSender } from '../email/sender.js';
+import { ensureTestDatabase, resolveTestDatabaseUrl } from './test-db.js';
 
-const DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://housing:housing@localhost:5433/housing_scout';
+const testDbUrl = resolveTestDatabaseUrl();
 const MAILPIT_API_URL = process.env.MAILPIT_API_URL ?? 'http://localhost:8025';
 const SMTP_HOST = process.env.SMTP_HOST ?? 'localhost';
 const SMTP_PORT = Number(process.env.SMTP_PORT ?? 1025);
@@ -50,7 +50,7 @@ const sampleCriteria = {
 };
 
 describe('M2 auth allowlist, /api/me & Mailpit EmailSender', () => {
-  const pool = createPool(DATABASE_URL);
+  const pool = createPool(testDbUrl);
   const db: Database = createDb(pool);
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -69,6 +69,7 @@ describe('M2 auth allowlist, /api/me & Mailpit EmailSender', () => {
   });
 
   beforeAll(async () => {
+    await ensureTestDatabase(testDbUrl);
     await migrateDatabase(db);
   });
 
@@ -127,7 +128,10 @@ describe('M2 auth allowlist, /api/me & Mailpit EmailSender', () => {
         renderedPrompt: '## Renter Summary\nQuiet 1BR',
       })
       .returning();
-    if (!hunt) return;
+    expect(hunt).toBeDefined();
+    if (!hunt) {
+      throw new Error('Expected hunt row to be returned');
+    }
 
     await db.insert(houseHuntAllowedEmails).values({
       huntId: hunt.id,
