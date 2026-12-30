@@ -43,7 +43,7 @@ COPY --from=build /app/packages/pipeline/dist ./packages/pipeline/dist
 COPY --from=build /app/apps/api/dist ./apps/api/dist
 COPY --from=build /app/apps/web/dist ./apps/web/dist
 EXPOSE 3000
-CMD ["node", "apps/api/dist/server.js"]
+CMD ["node", "--import", "./apps/api/dist/instrument.js", "apps/api/dist/server.js"]
 
 # Cloud Run Job target for nightly ingestion, deduplication, evaluation & digests
 FROM node:26-slim AS runtime-worker
@@ -57,4 +57,4 @@ COPY --from=build /app/packages/db/dist ./packages/db/dist
 COPY --from=build /app/packages/db/drizzle ./packages/db/drizzle
 COPY --from=build /app/packages/pipeline/dist ./packages/pipeline/dist
 COPY --from=build /app/apps/worker/dist ./apps/worker/dist
-CMD ["node", "apps/worker/dist/index.js"]
+CMD ["node", "--import", "./apps/worker/dist/instrument.js", "apps/worker/dist/index.js"]

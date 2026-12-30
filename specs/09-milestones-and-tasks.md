@@ -36,10 +36,10 @@ flowchart TD
 
 ## M2 — Distributed Tracing & Google OAuth Allowlist Auth
 
-- [ ] Implement `instrument.ts` (`--import` preload) wiring `@opentelemetry/sdk-node` -> `OTLPTraceExporter` -> `@sentry/node` v11 (`enableOpenTelemetrySetup: false`, `openTelemetryIntegration()`), `@fastify/otel` (excluding `/health`), `?token=` scrubbing across logs/OTel/Sentry, and graceful `SIGTERM` flush.
-- [ ] Implement `EmailSender` interface with `SmtpMailpitEmailSender` (local/VPS) and `ResendEmailSender` (cloud, outbound-only).
-- [ ] Integrate Better Auth (`drizzleAdapter(db, { provider: 'pg', usePlural: true })`) with **Google OAuth 2.0 only**, closed allowlist enforcement (`BOOTSTRAP_ADMIN_EMAILS` + `users` + `house_hunt_allowed_emails` checked in `databaseHooks.user.create.before`, returning `403 INVITE_REQUIRED`; promoted to `house_hunt_members` in `user.create.after`).
-- [ ] Build senior-accessible `/login` UI (`18px+` base typography, `>= 48px` targets, single **Continue with Google** button, zero public "Sign Up" flow, plain-English `INVITE_REQUIRED` message) and `@sentry/react` W3C `traceparent` propagation.
+- [x] Implement `instrument.ts` (`--import` preload) wiring `@opentelemetry/sdk-node` -> `OTLPTraceExporter` -> `@sentry/node` v11 (`enableOpenTelemetrySetup: false`, `openTelemetryIntegration()`), `@fastify/otel` (excluding `/health`), `?token=` scrubbing across logs/OTel/Sentry, and graceful `SIGTERM` flush.
+- [x] Implement `EmailSender` interface with `SmtpMailpitEmailSender` (local/VPS) and `ResendEmailSender` (cloud, outbound-only).
+- [x] Integrate Better Auth (`drizzleAdapter(db, { provider: 'pg', usePlural: true })`) with **Google OAuth 2.0 only**, closed allowlist enforcement (`BOOTSTRAP_ADMIN_EMAILS` + `users` + `house_hunt_allowed_emails` checked in `databaseHooks.user.create.before`, returning `403 INVITE_REQUIRED`; promoted to `house_hunt_members` in `user.create.after`).
+- [x] Build senior-accessible `/login` UI (`18px+` base typography, `>= 48px` targets, single **Continue with Google** button, zero public "Sign Up" flow, plain-English `INVITE_REQUIRED` message) and `@sentry/react` W3C `traceparent` propagation.
 
 **M2 Verification Gate:**
 - Integration test confirms an email in `BOOTSTRAP_ADMIN_EMAILS` or `house_hunt_allowed_emails` signs in and is promoted to `house_hunt_members`, while an unlisted email is rejected with `403 INVITE_REQUIRED` (`0` `users` rows created).
