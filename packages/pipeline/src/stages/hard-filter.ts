@@ -141,18 +141,21 @@ function checkHudAmiCap(
 
 const UNKNOWN_AREA_INCOME_NOTE =
   'verify: listing location is unknown, so local income limits could not be checked';
+const UNSEEDED_AREA_INCOME_NOTE =
+  'verify: local HUD income limits are not available for this area; confirm income eligibility with landlord';
 
 function evaluateOffering(params: {
   offering: UnitOffering;
   criteria: StructuredCriteria;
   features: ExtractedFeatures;
   hudLimits: HudLimitPair;
+  locationKnown: boolean;
 }): {
   failedRule: HardFilterRuleCode | null;
   failedReason: string | null;
   eligibilityNote: string | null;
 } {
-  const { offering, criteria, features, hudLimits } = params;
+  const { offering, criteria, features, hudLimits, locationKnown } = params;
   const hasVouchers = criteria.eligibility.vouchers.length > 0;
   const skipRentCheck = hasVouchers && criteria.eligibility.voucherPaymentStandardUsd === undefined;
 
@@ -251,7 +254,38 @@ function evaluateOffering(params: {
       offering.amiTiers.value !== null &&
       offering.amiTiers.value.length > 0;
 
-    if (isIncomeRestricted && hasAmiTiers && offering.amiTiers.value) {
+    if (isIncomeRestricted && !hasStatedCap) {
+      if (hasAmiTiers && offering.amiTiers.value) {
+        const hudSchedule = selectHudSchedule(hudLimits, features, offering.amiTiers.value);
+        if (hudSchedule) {
+          const capResult = checkHudAmiCap(income, offering.amiTiers.value, hudSchedule);
+          if (capResult.outcome === 'over_income') {
+            return {
+              failedRule: 'INELIGIBLE_INCOME_OR_AMI',
+              failedReason: `Household income is ${capResult.summary}.`,
+              eligibilityNote: null,
+            };
+          }
+          eligibilityNote = capResult.summary;
+        } else if (!locationKnown) {
+          // Unknown area: never reject using the coarse AMI heuristic.
+          eligibilityNote = UNKNOWN_AREA_INCOME_NOTE;
+        } else if (criteria.eligibility.estimatedHouseholdAmiPercent !== undefined) {
+          const estAmi = criteria.eligibility.estimatedHouseholdAmiPercent;
+          if (offering.amiTiers.value.every((tier) => tier < estAmi)) {
+            return {
+              failedRule: 'INELIGIBLE_INCOME_OR_AMI',
+              failedReason: `Listing AMI tiers are all below estimated household AMI (${estAmi}%).`,
+              eligibilityNote: null,
+            };
+          }
+        } else {
+          eligibilityNote = UNSEEDED_AREA_INCOME_NOTE;
+        }
+      } else {
+        eligibilityNote = locationKnown ? UNSEEDED_AREA_INCOME_NOTE : UNKNOWN_AREA_INCOME_NOTE;
+      }
+    } else if (isIncomeRestricted && hasStatedCap && hasAmiTiers && offering.amiTiers.value) {
       const hudSchedule = selectHudSchedule(hudLimits, features, offering.amiTiers.value);
       if (hudSchedule) {
         const capResult = checkHudAmiCap(income, offering.amiTiers.value, hudSchedule);
@@ -263,18 +297,8 @@ function evaluateOffering(params: {
           };
         }
         eligibilityNote = capResult.summary;
-      } else if (criteria.eligibility.estimatedHouseholdAmiPercent !== undefined) {
-        const estAmi = criteria.eligibility.estimatedHouseholdAmiPercent;
-        if (offering.amiTiers.value.every((tier) => tier < estAmi)) {
-          return {
-            failedRule: 'INELIGIBLE_INCOME_OR_AMI',
-            failedReason: `Listing AMI tiers are all below estimated household AMI (${estAmi}%).`,
-            eligibilityNote: null,
-          };
-        }
-      }
-      if (!hudSchedule && !hasStatedCap) {
-        eligibilityNote = UNKNOWN_AREA_INCOME_NOTE;
+      } else {
+        eligibilityNote = 'qualified: household income falls under the listing’s stated income cap';
       }
     } else if (
       isHigh(offering.maxAnnualIncomeCapUsd.confidence) &&
@@ -309,14 +333,17 @@ function evaluateOffering(params: {
     const estAmi = criteria.eligibility.estimatedHouseholdAmiPercent;
 
     if (isIncomeRestricted && hasAmiTiers && offering.amiTiers.value) {
-      if (offering.amiTiers.value.every((tier) => tier < estAmi)) {
+      if (!locationKnown) {
+        eligibilityNote = UNKNOWN_AREA_INCOME_NOTE;
+      } else if (offering.amiTiers.value.every((tier) => tier < estAmi)) {
         return {
           failedRule: 'INELIGIBLE_INCOME_OR_AMI',
           failedReason: `Listing AMI tiers are all below estimated household AMI (${estAmi}%).`,
           eligibilityNote: null,
         };
+      } else {
+        eligibilityNote = `qualified_heuristic: at least one AMI tier meets estimated ${estAmi}% AMI`;
       }
-      eligibilityNote = `qualified_heuristic: at least one AMI tier meets estimated ${estAmi}% AMI`;
     }
   }
 
@@ -524,10 +551,13 @@ export function evaluateHardFilters(input: HardFilterInput): HardFilterResult {
   }
 
   // Rules 2, 3, 5 — Per-offering evaluation (reject ONLY if EVERY offering fails)
+  const locationKnown = Boolean(
+    location?.state || location?.countyOrBorough || location?.municipality,
+  );
   let eligibilityCheckSummary = 'verify: eligibility details require confirmation with landlord';
   if (features.unitOfferings.length > 0) {
     const offeringOutcomes = features.unitOfferings.map((offering) =>
-      evaluateOffering({ offering, criteria, features, hudLimits }),
+      evaluateOffering({ offering, criteria, features, hudLimits, locationKnown }),
     );
     const passingOfferings = offeringOutcomes.filter((outcome) => outcome.failedRule === null);
 
@@ -549,6 +579,10 @@ export function evaluateHardFilters(input: HardFilterInput): HardFilterResult {
         if (qualifiedNote === UNKNOWN_AREA_INCOME_NOTE) {
           mandatoryVerifyQuestions.push(
             'Which town and county is this home in, and what is the income limit for my household size?',
+          );
+        } else if (qualifiedNote === UNSEEDED_AREA_INCOME_NOTE) {
+          mandatoryVerifyQuestions.push(
+            'What is the maximum household income limit for my household size?',
           );
         }
       } else if (criteria.eligibility.vouchers.length > 0) {

@@ -170,12 +170,17 @@ export async function judgeListing(
     reasoning: 'medium',
   });
 
-  const score = Math.max(0, Math.min(100, Math.round(object.score)));
+  const score = Number.isFinite(object.score)
+    ? Math.max(0, Math.min(100, Math.round(object.score)))
+    : 0;
   const tier = scoreToJudgeTier(score);
+  const plainEnglishSummary =
+    truncateText(object.plainEnglishSummary, 400) ||
+    'Please review the listing details and confirm terms with the landlord.';
   const normalized = JudgeEvaluationSchema.parse({
     score,
     tier,
-    plainEnglishSummary: truncateText(object.plainEnglishSummary, 400),
+    plainEnglishSummary,
     pros: clampItems(object.pros),
     cons: clampItems(object.cons),
     verifyWithLandlord: mergeVerifyQuestions(

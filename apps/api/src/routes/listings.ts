@@ -854,25 +854,29 @@ export function registerListingRoutes(
         request.log.error({ err }, 'Manual listing evaluation failed');
         // Record what the failed attempt already spent so retries count toward the monthly budget.
         const failure = err instanceof CandidateEvaluationError ? err : null;
-        await db.insert(pipelineRuns).values({
-          huntId,
-          trigger: 'manual',
-          startedAt,
-          completedAt: new Date(),
-          stats: {
-            fetched: 1,
-            skippedSeen: 0,
-            extracted: failure?.stage === 'stage2' ? 1 : 0,
-            rejectedHardFilter: 0,
-            judged: 0,
-            persistedStrong: 0,
-            persistedPossible: 0,
-          },
-          tokenUsage: failure
-            ? { ...failure.tokenTotals }
-            : { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0, byStage: {} },
-          errors: [{ stage: failure?.stage ?? 'unknown', code: 'EVALUATION_FAILED' }],
-        });
+        try {
+          await db.insert(pipelineRuns).values({
+            huntId,
+            trigger: 'manual',
+            startedAt,
+            completedAt: new Date(),
+            stats: {
+              fetched: 1,
+              skippedSeen: 0,
+              extracted: failure?.stage === 'stage2' ? 1 : 0,
+              rejectedHardFilter: 0,
+              judged: 0,
+              persistedStrong: 0,
+              persistedPossible: 0,
+            },
+            tokenUsage: failure
+              ? { ...failure.tokenTotals }
+              : { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0, byStage: {} },
+            errors: [{ stage: failure?.stage ?? 'unknown', code: 'EVALUATION_FAILED' }],
+          });
+        } catch (logErr) {
+          request.log.error({ err: logErr }, 'Failed to record failed manual evaluation run');
+        }
         return sendApiError(
           reply,
           503,
