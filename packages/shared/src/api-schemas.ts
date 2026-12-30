@@ -11,6 +11,7 @@ import {
   INVITE_ROLES,
   JUDGE_TIERS,
   LISTING_TRIAGE_TABS,
+  PIPELINE_TRIGGERS,
 } from './enums.js';
 import {
   ExtractedFeaturesSchema,
@@ -395,3 +396,145 @@ export const ManualListingResponseSchema = z.discriminatedUnion('outcome', [
   ManualListingRejectedJudgeResponseSchema,
 ]);
 export type ManualListingResponse = z.infer<typeof ManualListingResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// M6 — Ingestion Sources, Pipeline Runs & Owner Ops
+// ---------------------------------------------------------------------------
+
+export const HuntSourceParamsSchema = z.object({
+  huntId: z.string().uuid(),
+  sourceId: z.string().uuid(),
+});
+export type HuntSourceParams = z.infer<typeof HuntSourceParamsSchema>;
+
+export const IngestionSourceDetailDtoSchema = z.object({
+  id: z.string().uuid(),
+  adapterType: z.enum(ADAPTER_TYPES),
+  label: z.string(),
+  config: z.record(z.string(), z.unknown()),
+  enabled: z.boolean(),
+  lastRunAt: z.string().nullable(),
+  lastStatus: z.enum(INGESTION_LAST_STATUSES).nullable(),
+  lastError: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type IngestionSourceDetailDto = z.infer<typeof IngestionSourceDetailDtoSchema>;
+
+export const ListSourcesResponseSchema = z.object({
+  sources: z.array(IngestionSourceDetailDtoSchema),
+});
+export type ListSourcesResponse = z.infer<typeof ListSourcesResponseSchema>;
+
+export const CreateSourceRequestSchema = z.object({
+  adapterType: z.enum(ADAPTER_TYPES),
+  label: z.string().trim().min(1).max(120),
+  config: z.record(z.string(), z.unknown()).default({}),
+  enabled: z.boolean().default(true),
+});
+export type CreateSourceRequest = z.infer<typeof CreateSourceRequestSchema>;
+
+export const CreateSourceResponseSchema = z.object({
+  source: IngestionSourceDetailDtoSchema,
+});
+export type CreateSourceResponse = z.infer<typeof CreateSourceResponseSchema>;
+
+export const UpdateSourceRequestSchema = z
+  .object({
+    label: z.string().trim().min(1).max(120).optional(),
+    config: z.record(z.string(), z.unknown()).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine(
+    (data) => data.label !== undefined || data.config !== undefined || data.enabled !== undefined,
+    { error: 'At least one field (label, config, or enabled) must be provided.' },
+  );
+export type UpdateSourceRequest = z.infer<typeof UpdateSourceRequestSchema>;
+
+export const UpdateSourceResponseSchema = z.object({
+  source: IngestionSourceDetailDtoSchema,
+});
+export type UpdateSourceResponse = z.infer<typeof UpdateSourceResponseSchema>;
+
+export const PipelineRunStatsDtoSchema = z.object({
+  fetched: z.number().int().nonnegative(),
+  skippedSeen: z.number().int().nonnegative(),
+  extracted: z.number().int().nonnegative(),
+  rejectedHardFilter: z.number().int().nonnegative(),
+  judged: z.number().int().nonnegative(),
+  persistedStrong: z.number().int().nonnegative(),
+  persistedPossible: z.number().int().nonnegative(),
+});
+export type PipelineRunStatsDto = z.infer<typeof PipelineRunStatsDtoSchema>;
+
+export const PipelineStageUsageDtoSchema = z.object({
+  modelId: z.string(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  estimatedCostUsd: z.number().nonnegative(),
+});
+export type PipelineStageUsageDto = z.infer<typeof PipelineStageUsageDtoSchema>;
+
+export const PipelineTokenUsageDtoSchema = z.object({
+  promptTokens: z.number().int().nonnegative(),
+  completionTokens: z.number().int().nonnegative(),
+  estimatedCostUsd: z.number().nonnegative(),
+  byStage: z.object({
+    stage1: PipelineStageUsageDtoSchema.optional(),
+    stage2: PipelineStageUsageDtoSchema.optional(),
+  }),
+});
+export type PipelineTokenUsageDto = z.infer<typeof PipelineTokenUsageDtoSchema>;
+
+export const PipelineRunErrorDtoSchema = z.object({
+  sourceId: z.string().optional(),
+  adapterType: z.enum(ADAPTER_TYPES).optional(),
+  externalId: z.string().optional(),
+  stage: z.string(),
+  code: z.string(),
+  message: z.string(),
+});
+export type PipelineRunErrorDto = z.infer<typeof PipelineRunErrorDtoSchema>;
+
+export const PipelineRunDtoSchema = z.object({
+  id: z.string().uuid(),
+  huntId: z.string().uuid(),
+  trigger: z.enum(PIPELINE_TRIGGERS),
+  startedAt: z.string(),
+  completedAt: z.string().nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+  stats: PipelineRunStatsDtoSchema,
+  tokenUsage: PipelineTokenUsageDtoSchema,
+  errors: z.array(PipelineRunErrorDtoSchema),
+});
+export type PipelineRunDto = z.infer<typeof PipelineRunDtoSchema>;
+
+export const MonthlyBudgetSummaryDtoSchema = z.object({
+  allowed: z.boolean(),
+  spentUsd: z.number().nonnegative(),
+  budgetUsd: z.number().nonnegative(),
+  remainingUsd: z.number().nonnegative(),
+});
+export type MonthlyBudgetSummaryDto = z.infer<typeof MonthlyBudgetSummaryDtoSchema>;
+
+export const TriggerRunRequestSchema = z
+  .object({
+    sourceIds: z.array(z.string().uuid()).min(1).max(50).optional(),
+  })
+  .optional();
+export type TriggerRunRequest = z.infer<typeof TriggerRunRequestSchema>;
+
+export const TriggerRunResponseSchema = z.object({
+  run: PipelineRunDtoSchema,
+});
+export type TriggerRunResponse = z.infer<typeof TriggerRunResponseSchema>;
+
+export const ListRunsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+export type ListRunsQuery = z.infer<typeof ListRunsQuerySchema>;
+
+export const ListRunsResponseSchema = z.object({
+  runs: z.array(PipelineRunDtoSchema),
+  monthlyBudget: MonthlyBudgetSummaryDtoSchema,
+});
+export type ListRunsResponse = z.infer<typeof ListRunsResponseSchema>;

@@ -327,3 +327,23 @@ export function formatLocalDeadline(deadlineDateYYYYMMDD: string, tz: string): s
       .find((p) => p.type === 'timeZoneName')?.value ?? tz;
   return `${datePart} — Apply by 11:59 PM ${tzAbbr}`;
 }
+
+/**
+ * Formats an instant for senior-readable display strictly in `tz` with timezone abbreviation
+ * (e.g., `Dec 30, 2026, 2:55 PM EST`).
+ */
+export function formatLocalDateTime(instant: Date | string, tz: string): string {
+  const date = toInstantDate(instant);
+  if (!isValidIanaTimezone(tz)) {
+    throw new Error(`Invalid IANA timezone: ${tz}`);
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(date);
+}

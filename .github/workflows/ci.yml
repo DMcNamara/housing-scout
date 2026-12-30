@@ -77,10 +77,7 @@ jobs:
       - name: Build runtime-worker target
         run: docker build --target runtime-worker -t housing-scout-worker:ci .
 
-      - name: Smoke-test runtime-worker
-        run: docker run --rm housing-scout-worker:ci
-
-      - name: Smoke-test runtime-api with Postgres 18
+      - name: Smoke-test runtime-api and runtime-worker with Postgres 18
         run: |
           set -euo pipefail
           docker network create ci-net
@@ -96,6 +93,15 @@ jobs:
             sleep 1
           done
           docker exec ci-pg pg_isready -h 127.0.0.1 -U housing -d housing_scout_test
+
+          docker run --rm --network ci-net \
+            -e DATABASE_URL=postgres://housing:housing@ci-pg:5432/housing_scout_test \
+            housing-scout-worker:ci \
+            node packages/db/dist/migrate.js
+
+          docker run --rm --network ci-net \
+            -e DATABASE_URL=postgres://housing:housing@ci-pg:5432/housing_scout_test \
+            housing-scout-worker:ci
 
           docker run -d --name ci-api --network ci-net \
             -p 3000:3000 \

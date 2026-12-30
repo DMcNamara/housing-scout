@@ -8,6 +8,7 @@ import {
 import { AppShell } from './components/AppShell.js';
 import type { AuthUser } from './lib/api.js';
 import { AddListingPage } from './pages/AddListingPage.js';
+import { HuntOpsPage } from './pages/HuntOpsPage.js';
 import { HuntOverviewPage } from './pages/HuntOverviewPage.js';
 import { HuntPreferencesPage } from './pages/HuntPreferencesPage.js';
 import { HuntSetupWizardPage } from './pages/HuntSetupWizardPage.js';
@@ -79,12 +80,22 @@ const huntPreferencesRoute = createRoute({
   },
 });
 
+const huntOpsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/hunts/$huntId/ops',
+  component: function HuntOpsRouteComponent() {
+    const { huntId } = huntOpsRoute.useParams();
+    return <HuntOpsPage huntId={huntId} />;
+  },
+});
+
 const routeTree = rootRoute.addChildren([
   indexRoute,
   newHuntRoute,
   huntOverviewRoute,
   huntAddListingRoute,
   huntPreferencesRoute,
+  huntOpsRoute,
 ]);
 
 export function createAppRouter(context: RouterContext) {

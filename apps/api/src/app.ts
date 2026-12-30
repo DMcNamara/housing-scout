@@ -4,6 +4,7 @@ import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import type { Database } from '@housing-scout/db';
 import type {
+  AdapterRegistry,
   evaluateCandidate as defaultEvaluateCandidate,
   fetchSafeListingUrl as defaultFetchSafeListingUrl,
   SynthesizePreferencesFn,
@@ -25,6 +26,7 @@ import { createRequireAuth } from './middleware/auth.js';
 import { registerHuntRoutes } from './routes/hunts.js';
 import { registerListingRoutes } from './routes/listings.js';
 import { registerMemberRoutes } from './routes/members.js';
+import { registerOpsRoutes } from './routes/ops.js';
 import { redactTokenFromUrl } from './telemetry/scrub.js';
 
 export interface BuildAppOptions {
@@ -35,6 +37,7 @@ export interface BuildAppOptions {
   synthesizePreferences?: SynthesizePreferencesFn;
   evaluateCandidate?: typeof defaultEvaluateCandidate;
   fetchListingUrl?: typeof defaultFetchSafeListingUrl;
+  adapters?: AdapterRegistry;
   appBaseUrl?: string;
   staticDistDir?: string;
   logger?: boolean;
@@ -190,6 +193,12 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         requireAuth,
         emailSender: options.emailSender,
         appBaseUrl: options.appBaseUrl,
+      });
+      registerOpsRoutes(app, {
+        db: options.db,
+        requireAuth,
+        adapters: options.adapters,
+        evaluateCandidate: options.evaluateCandidate,
       });
     }
   }
