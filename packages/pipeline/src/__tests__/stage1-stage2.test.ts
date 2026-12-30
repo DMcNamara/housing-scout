@@ -90,6 +90,11 @@ afterEach(() => {
 });
 
 describe('htmlToListingText', () => {
+  /**
+   * Verifies HTML normalization preserves pipe-delimited multi-unit tables and enforces the 32 KB `raw_text` cap.
+   * @see ../../../../specs/01-data-model.md#5-storage-retention-policy-neon-500-mb-guardrail
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#22-extractedfeatures-schema-fields-multi-unit-offering-model
+   */
   it('preserves real captured LIHP table rows with pipe delimiters and enforces 32 KB cap', () => {
     const samplePath = path.resolve(
       import.meta.dirname,
@@ -108,6 +113,11 @@ describe('htmlToListingText', () => {
 });
 
 describe('Stage 1 extractor & Stage 2 judge (offline contracts)', () => {
+  /**
+   * Verifies Stage 1 wraps untrusted text in `<listing_payload>`, invokes `gemini-3.5-flash-lite` at low reasoning, and downgrades ungrounded quotes.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#2-stage-1--structured-feature-extractor
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#23-quote-verification-before-hard-rejection
+   */
   it('wraps listing text in <listing_payload>, uses gemini-3.5-flash-lite, and verifies quotes', async () => {
     const rawText = '55+ senior elevator building lottery. 1-bedroom $1,550. 50% AMI.';
     const payload = buildStage1ExtractPrompt({ title: 'Oak Senior Apartments', rawText });
@@ -133,6 +143,11 @@ describe('Stage 1 extractor & Stage 2 judge (offline contracts)', () => {
     expect(res.downgradedQuoteFields).toContain('utilitiesIncluded');
   });
 
+  /**
+   * Verifies Stage 2 strips `annualGrossIncomeUsd`, allows untrusted text mentioning the field name, enforces deterministic score-to-tier mapping and the 400-char summary cap, and trips the monthly budget circuit-breaker before calling the LLM.
+   * @see ../../../../specs/05-evaluation-pipeline-and-ami.md#4-stage-2--agent-judge
+   * @see ../../../../specs/08-observability-security-and-ops.md#2-security--privacy-controls-summary
+   */
   it('strips annualGrossIncomeUsd from Stage 2 prompt, deterministically maps score->tier, and enforces budget circuit-breaker', async () => {
     const promptPayload = buildStage2JudgePrompt({
       structuredCriteria: baseCriteria,
