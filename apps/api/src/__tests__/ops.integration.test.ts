@@ -367,6 +367,31 @@ describe('Owner Ops /sources & /runs API (integration)', () => {
       },
     });
     expect(ssrfPortalRes.statusCode).toBe(400);
+
+    // Allow adding housing_navigator_ma and SSRF-block invalid baseUrl.
+    const addMaRes = await nycApp.inject({
+      method: 'POST',
+      url: `/api/hunts/${nycHunt.id}/sources`,
+      headers: { cookie: nycOwner.cookie },
+      payload: {
+        adapterType: 'housing_navigator_ma',
+        label: 'Housing Navigator MA',
+        config: {},
+        enabled: true,
+      },
+    });
+    expect(addMaRes.statusCode).toBe(201);
+    const maSourceId = addMaRes.json().source.id as string;
+
+    const ssrfMaRes = await nycApp.inject({
+      method: 'PATCH',
+      url: `/api/hunts/${nycHunt.id}/sources/${maSourceId}`,
+      headers: { cookie: nycOwner.cookie },
+      payload: {
+        config: { baseUrl: 'http://169.254.169.254/latest/meta-data/' },
+      },
+    });
+    expect(ssrfMaRes.statusCode).toBe(400);
     await nycApp.close();
 
     // Reject SSRF baseUrl on PATCH config update.

@@ -619,6 +619,32 @@ describe('M3 hunts, RBAC, income redaction & collaborator allowlist integration'
         'nyc_housing_connect',
       ]);
       await db.delete(houseHunts).where(eq(houseHunts.id, nycCreated.hunt.id));
+
+      // Creating a Boston / MA hunt auto-provisions housing_navigator_ma alongside lihp and manual.
+      const maCreateRes = await app.inject({
+        method: 'POST',
+        url: '/api/hunts',
+        headers: { cookie: ownerCookie },
+        payload: {
+          name: "Mom's Greater Boston Search",
+          timezone: 'America/New_York',
+          digestTimeLocal: '08:30',
+          structuredCriteria: {
+            ...sampleCriteria,
+            jurisdictions: [{ state: 'MA', countyOrBorough: 'Greater Boston' }],
+          },
+          freeFormGoals: 'Near T station with elevator.',
+          preferencesOverride: stubPreferencesDoc,
+        },
+      });
+      expect(maCreateRes.statusCode).toBe(201);
+      const maCreated = maCreateRes.json() as HuntDetailResponse;
+      expect(maCreated.sources.map((s) => s.adapterType).sort()).toEqual([
+        'housing_navigator_ma',
+        'lihp',
+        'manual',
+      ]);
+      await db.delete(houseHunts).where(eq(houseHunts.id, maCreated.hunt.id));
     } finally {
       await app.close();
     }
