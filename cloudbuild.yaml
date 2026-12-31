@@ -1,0 +1,38 @@
+substitutions:
+  _REGION: us-east1
+  _REPO: housing-scout
+  _TAG: latest
+  _VITE_SENTRY_DSN: ""
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    id: build-api
+    args:
+      - build
+      - --target
+      - runtime-api
+      - --build-arg
+      - VITE_SENTRY_DSN=${_VITE_SENTRY_DSN}
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/housing-scout-api:${_TAG}
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/housing-scout-api:latest
+      - .
+
+  - name: gcr.io/cloud-builders/docker
+    id: build-worker
+    args:
+      - build
+      - --target
+      - runtime-worker
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/housing-scout-worker:${_TAG}
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/housing-scout-worker:latest
+      - .
+
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/housing-scout-api:${_TAG}
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/housing-scout-api:latest
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/housing-scout-worker:${_TAG}
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/housing-scout-worker:latest

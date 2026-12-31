@@ -26,6 +26,33 @@ describe('GET /health', () => {
       await app.close();
     }
   });
+
+  it('trusts reverse proxy headers so Cloud Run HTTPS requests resolve protocol accurately', async () => {
+    const app = await buildApp({ checkHealth: async () => true });
+    let observedProtocol: string | undefined;
+    let observedIp: string | undefined;
+    app.get('/__test/protocol', async (request) => {
+      observedProtocol = request.protocol;
+      observedIp = request.ip;
+      return { protocol: request.protocol, ip: request.ip };
+    });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: '/__test/protocol',
+        headers: {
+          'x-forwarded-proto': 'https',
+          'x-forwarded-for': '203.0.113.10',
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(observedProtocol).toBe('https');
+      expect(observedIp).toBe('203.0.113.10');
+      expect(res.json()).toEqual({ protocol: 'https', ip: '203.0.113.10' });
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 describe('static SPA serving and API 404 boundaries', () => {

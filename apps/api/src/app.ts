@@ -49,6 +49,7 @@ export interface BuildAppOptions {
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
   const app = Fastify({
+    trustProxy: true,
     logger: options.logger
       ? {
           serializers: {

@@ -104,16 +104,25 @@ export interface CreateAuthOptions {
   bootstrapAdminEmails?: ReadonlySet<string>;
 }
 
+function buildDefaultTrustedOrigins(): string[] {
+  const origins = new Set<string>();
+  if (process.env.NODE_ENV !== 'production') {
+    origins.add('http://localhost:5173');
+    origins.add('http://127.0.0.1:5173');
+  }
+  const webAppUrl = process.env.WEB_APP_URL?.trim().replace(/\/+$/, '');
+  if (webAppUrl) {
+    origins.add(webAppUrl);
+  }
+  return [...origins];
+}
+
 export function createAuth(options: CreateAuthOptions) {
   const bootstrapAdmins =
     options.bootstrapAdminEmails ?? parseBootstrapAdminEmails(process.env.BOOTSTRAP_ADMIN_EMAILS);
   const googleClientId = options.googleClientId ?? process.env.GOOGLE_CLIENT_ID ?? '';
   const googleClientSecret = options.googleClientSecret ?? process.env.GOOGLE_CLIENT_SECRET ?? '';
-  const trustedOrigins =
-    options.trustedOrigins ??
-    (process.env.NODE_ENV !== 'production'
-      ? ['http://localhost:5173', 'http://127.0.0.1:5173']
-      : []);
+  const trustedOrigins = options.trustedOrigins ?? buildDefaultTrustedOrigins();
 
   return betterAuth({
     baseURL: options.baseURL,
