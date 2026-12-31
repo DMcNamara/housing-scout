@@ -65,8 +65,8 @@ flowchart TD
 ## M3.5 — Walking Skeleton Cloud Run Deploy
 
 - [x] GitHub Actions CI configured in M1 (`.github/workflows/ci.yml`: `pnpm lint`, `pnpm typecheck`, `pnpm test:unit`, Postgres 18 `pnpm test:integration`, and Docker `runtime-api`/`runtime-worker` builds & smoke tests).
-- [ ] Configure GCP Secret Manager, Neon PostgreSQL 18 branching/backups, Drizzle migration deploy step, and Resend outbound DNS (SPF/DKIM).
-- [ ] Deploy initial Cloud Run Service (`housing-scout-api`, `/health` probe) and Cloud Run Job (`housing-scout-worker`) with `LLM_MONTHLY_BUDGET_USD` configured.
+- [x] Configure GCP Secret Manager, Neon PostgreSQL 18 branching/backups, Drizzle migration deploy step, and Resend outbound DNS (SPF/DKIM).
+- [x] Deploy initial Cloud Run Service (`housing-scout-api`, `/health` probe) and Cloud Run Job (`housing-scout-worker`) with `LLM_MONTHLY_BUDGET_USD` configured.
 
 **M3.5 Verification Gate:**
 - Live `GET /health` returns `200 { status: "ok", database: "up" }` on Cloud Run and CI is green on `main`.

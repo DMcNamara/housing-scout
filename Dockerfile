@@ -15,6 +15,8 @@ COPY pnpm-lock.yaml* ./
 RUN pnpm install --frozen-lockfile
 
 FROM deps AS build
+ARG VITE_SENTRY_DSN=""
+ENV VITE_SENTRY_DSN=${VITE_SENTRY_DSN}
 COPY . .
 RUN pnpm build
 
@@ -32,6 +34,7 @@ RUN pnpm install --prod --frozen-lockfile
 # Lean Cloud Run Service target (SPA static assets + Fastify 5 API, zero Playwright/Chromium)
 FROM node:26-slim AS runtime-api
 ENV NODE_ENV=production
+ENV TZ=UTC
 WORKDIR /app
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=prod-deps /app/packages ./packages
@@ -48,6 +51,7 @@ CMD ["node", "--import", "./apps/api/dist/instrument.js", "apps/api/dist/server.
 # Cloud Run Job target for nightly ingestion, deduplication, evaluation & digests
 FROM node:26-slim AS runtime-worker
 ENV NODE_ENV=production
+ENV TZ=UTC
 WORKDIR /app
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=prod-deps /app/packages ./packages
