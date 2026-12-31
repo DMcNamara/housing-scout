@@ -42,7 +42,7 @@ export interface IngestionAdapter {
 
 ## 2. Source Adapter Catalog
 
-> **MVP Rollout Note:** v1 ships with `lihp`, `nyc_housing_connect`, and `manual`; `inbound_email` (Cloudflare Email Worker + Gmail forwarding relay + LLM splitter) and additional regional adapters (`nys_housing`, `housing_navigator_ma`) are deferred to v1.1, and PDF brochure parsing is deferred post-MVP.
+> **MVP Rollout Note:** v1 ships with `inbound_email`, `lihp`, `nyc_housing_connect`, and `manual`; `nys_housing` and `housing_navigator_ma` are tracked separately, and PDF brochure parsing is deferred post-MVP.
 
 | `adapterType` | Target Region / Portals | Mechanism | Implementation & Resilience Notes |
 | :--- | :--- | :--- | :--- |
@@ -69,7 +69,7 @@ export interface IngestionAdapter {
    - Reject payloads `> 2 MB`.
    - Enforce a per-hunt daily inbound cap (default `50` emails/hunt/day in `house_hunts.timezone`) to prevent spam-driven LLM token exhaustion.
    - Deduplicate webhook retries via `provider_message_id`.
-   - Enqueue a `process_inbound_email` job in the Postgres `jobs` table and trigger `apps/worker` before returning `202 Accepted` (never rely on unawaited in-process work after response on Cloud Run).
+   - Insert into `inbound_emails` with `status = 'pending'`, invoke the optional `onInboundEmailStored` hook, and return `202 Accepted`. `inbound_emails` acts as the durable queue picked up by `InboundEmailAdapter` during scheduled `apps/worker` runs or on-demand `POST /api/hunts/:huntId/runs`, marking rows `'processed'` only after every emitted candidate completes cleanly.
 5. **Multi-Listing Digest Splitting:**
    - Aggregator alert emails (e.g., Zillow "5 New Rentals Match Your Search") often bundle multiple properties in one message.
    - `InboundEmailAdapter` wraps sanitized email text/link pairs inside `<listing_payload>` tags and uses `LLM_MODEL_FAST` (`gemini-3.5-flash-lite`) with `generateText({ output: Output.object({ schema: DecomposedEmailCandidatesSchema }) })` to split one email into `1..N` discrete `RawCandidate` items before the `seen_listings` gate.

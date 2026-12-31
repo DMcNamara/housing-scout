@@ -29,6 +29,7 @@ import { registerListingRoutes } from './routes/listings.js';
 import { registerMemberRoutes } from './routes/members.js';
 import { registerOpsRoutes } from './routes/ops.js';
 import { registerOpsMonitoringRoutes } from './routes/ops-monitoring.js';
+import { registerWebhookRoutes } from './routes/webhooks.js';
 import { redactTokenFromUrl } from './telemetry/scrub.js';
 
 export interface BuildAppOptions {
@@ -42,6 +43,11 @@ export interface BuildAppOptions {
   adapters?: AdapterRegistry;
   appBaseUrl?: string;
   emailActionSecret?: string;
+  inboundEmailWebhookSecret?: string;
+  resendWebhookSecret?: string;
+  inboundEmailDomain?: string;
+  inboundEmailDailyLimit?: number;
+  onInboundEmailStored?: (event: { huntId: string; emailId: string }) => Promise<void> | void;
   now?: () => Date;
   staticDistDir?: string;
   logger?: boolean;
@@ -142,6 +148,16 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       appBaseUrl: options.appBaseUrl,
       now: options.now,
     });
+    registerWebhookRoutes(app, {
+      db: options.db,
+      emailSender: options.emailSender,
+      appBaseUrl: options.appBaseUrl,
+      inboundEmailWebhookSecret: options.inboundEmailWebhookSecret,
+      resendWebhookSecret: options.resendWebhookSecret,
+      inboundEmailDailyLimit: options.inboundEmailDailyLimit,
+      onInboundEmailStored: options.onInboundEmailStored,
+      now: options.now,
+    });
   }
 
   if (options.auth) {
@@ -216,6 +232,9 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         requireAuth,
         adapters: options.adapters,
         evaluateCandidate: options.evaluateCandidate,
+        inboundEmailDomain: options.inboundEmailDomain,
+        inboundEmailDailyLimit: options.inboundEmailDailyLimit,
+        now: options.now,
       });
     }
   }

@@ -393,7 +393,7 @@ describe('Owner Ops /sources & /runs API (integration)', () => {
     expect(runBody.run.stats.persistedStrong).toBe(1);
     expect(runBody.run.durationMs).toBeGreaterThanOrEqual(0);
 
-    // List sources and confirm lastStatus updated to 'ok'.
+    // List sources and confirm lastStatus updated to 'ok' and owner receives inboundEmail setup info.
     const sourcesRes = await app.inject({
       method: 'GET',
       url: `/api/hunts/${hunt.id}/sources`,
@@ -402,6 +402,9 @@ describe('Owner Ops /sources & /runs API (integration)', () => {
     expect(sourcesRes.statusCode).toBe(200);
     const sourcesBody = sourcesRes.json<ListSourcesResponse>();
     expect(sourcesBody.sources.find((s) => s.id === lihpSource.id)?.lastStatus).toBe('ok');
+    expect(sourcesBody.inboundEmail?.alias).toMatch(/^hunt-[a-z0-9]{10}$/);
+    expect(sourcesBody.inboundEmail?.receivedToday).toBe(0);
+    expect(sourcesBody.inboundEmail?.pendingCount).toBe(0);
 
     // Toggle source paused.
     const patchRes = await app.inject({

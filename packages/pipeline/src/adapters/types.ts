@@ -13,11 +13,20 @@ export interface RawCandidate {
   postalCode?: string;
   listedRentHint?: number;
   fetchedAt: string;
+  /** Optional originating `inbound_emails.id` for crash-safe acknowledgment. */
+  inboundEmailId?: string;
 }
 
 export type AdapterCriteria = Omit<StructuredCriteria, 'eligibility'> & {
   eligibility: Omit<StructuredCriteria['eligibility'], 'annualGrossIncomeUsd'>;
 };
+
+export interface AdapterLlmUsage {
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+}
 
 export interface AdapterExecutionContext {
   huntId: string;
@@ -25,6 +34,10 @@ export interface AdapterExecutionContext {
   criteria: AdapterCriteria;
   config: Record<string, unknown>;
   signal: AbortSignal;
+  /** Reports LLM tokens spent inside an adapter (e.g. `inbound_email` splitter). */
+  onLlmUsage?: (stage: 'emailSplit', usage: AdapterLlmUsage) => Promise<void> | void;
+  /** Returns `false` once the monthly LLM budget is exhausted. */
+  hasRemainingBudget?: () => boolean;
 }
 
 export interface IngestionAdapter {

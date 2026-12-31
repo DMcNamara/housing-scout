@@ -22,6 +22,7 @@ import {
   compileRenderedPrompt,
   DEFAULT_DIGEST_TIME_LOCAL,
   DEFAULT_TIMEZONE,
+  generateInboundAlias,
   type HuntDetailResponse,
   HuntDetailResponseSchema,
   HuntIdParamsSchema,
@@ -251,6 +252,7 @@ export function registerHuntRoutes(app: FastifyInstance, options: RegisterHuntRo
             renderedPrompt,
             timezone: request.body.timezone ?? DEFAULT_TIMEZONE,
             digestTimeLocal: request.body.digestTimeLocal ?? DEFAULT_DIGEST_TIME_LOCAL,
+            inboundAlias: generateInboundAlias(),
           })
           .returning({ id: houseHunts.id });
 
@@ -269,6 +271,13 @@ export function registerHuntRoutes(app: FastifyInstance, options: RegisterHuntRo
           resolveNycBoroughIdsFromCriteria(request.body.structuredCriteria).length > 0;
 
         await tx.insert(ingestionSources).values([
+          {
+            huntId: created.id,
+            adapterType: 'inbound_email',
+            label: 'Forwarded Email Alerts',
+            config: {},
+            enabled: true,
+          },
           {
             huntId: created.id,
             adapterType: 'lihp',

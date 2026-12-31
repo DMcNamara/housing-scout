@@ -32,13 +32,13 @@ export interface HuntOpsPageProps {
 const ADAPTER_LABELS: Record<AdapterType, string> = {
   lihp: 'Long Island Housing Partnership (LIHP)',
   manual: 'Manual Paste & URL Submissions',
-  inbound_email: 'Forwarded Email Alerts (v1.1)',
+  inbound_email: 'Forwarded Email Alerts',
   nys_housing: 'NY Housing Search (v1.1)',
   nyc_housing_connect: 'NYC Housing Connect',
   housing_navigator_ma: 'Housing Navigator MA (v1.1)',
 };
 
-const RUNNABLE_SCHEDULED_ADAPTER_LIST = ['lihp', 'nyc_housing_connect'] as const;
+const RUNNABLE_SCHEDULED_ADAPTER_LIST = ['lihp', 'nyc_housing_connect', 'inbound_email'] as const;
 const RUNNABLE_SCHEDULED_ADAPTERS: ReadonlySet<AdapterType> = new Set(
   RUNNABLE_SCHEDULED_ADAPTER_LIST,
 );
@@ -126,6 +126,7 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
     kind: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
   const detailQuery = useQuery({
     queryKey: ['hunt', huntId],
@@ -258,6 +259,15 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
     }
   }
 
+  async function handleCopyForwardingAddress(address: string) {
+    try {
+      await navigator.clipboard.writeText(address);
+      setCopyStatus('Copied forwarding address.');
+    } catch {
+      setCopyStatus('Select and copy the address above.');
+    }
+  }
+
   if (detailQuery.isLoading) {
     return <p className="text-lg text-stone-800">Loading sources and run history…</p>;
   }
@@ -298,6 +308,7 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
   }
 
   const sources = sourcesQuery.data?.sources ?? [];
+  const inboundEmail = sourcesQuery.data?.inboundEmail;
   const configuredAdapters = new Set(sources.map((s) => s.adapterType));
   const addableAdapters = RUNNABLE_SCHEDULED_ADAPTER_LIST.filter(
     (adapterType) => !configuredAdapters.has(adapterType),
@@ -406,6 +417,100 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
       {/* Listing Sources */}
       <section className="space-y-4">
         <h2 className="text-2xl font-bold text-stone-950">Listing Sources</h2>
+
+        {inboundEmail ? (
+          <div className="space-y-4 rounded-2xl border-2 border-blue-900 bg-blue-50 p-6">
+            <div>
+              <h3 className="text-xl font-bold text-stone-950">Forwarded Email Alerts Setup</h3>
+              <p className="mt-1 text-lg text-stone-900">
+                Forward saved-search alert emails from Zillow, Realtor.com, Apartment List, or
+                Craigslist to this private address. Housing Scout automatically splits multi-home
+                digest emails during your next check.
+              </p>
+            </div>
+
+            {inboundEmail.address ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <code className="break-all rounded-xl border-2 border-stone-700 bg-white px-4 py-3 text-lg font-bold text-stone-950">
+                  {inboundEmail.address}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleCopyForwardingAddress(inboundEmail.address as string);
+                  }}
+                  className="tap-target inline-flex items-center rounded-xl bg-blue-900 px-5 py-3 text-lg font-bold text-white hover:bg-blue-800 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-blue-900"
+                >
+                  Copy Address
+                </button>
+              </div>
+            ) : (
+              <p className="text-lg text-stone-900">
+                Alias: <strong>{inboundEmail.alias}</strong> (set{' '}
+                <code className="rounded bg-white px-2 py-0.5 font-semibold">
+                  INBOUND_EMAIL_DOMAIN
+                </code>{' '}
+                on the server to enable the full forwarding address.)
+              </p>
+            )}
+
+            {copyStatus ? (
+              <p role="status" className="text-base font-semibold text-blue-950">
+                {copyStatus}
+              </p>
+            ) : null}
+
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border-2 border-blue-200 bg-white p-4">
+                <dt className="text-base font-semibold text-stone-800">Received Today</dt>
+                <dd className="mt-1 text-xl font-bold text-stone-950">
+                  {inboundEmail.receivedToday} / {inboundEmail.dailyLimit}
+                </dd>
+              </div>
+              <div className="rounded-xl border-2 border-blue-200 bg-white p-4">
+                <dt className="text-base font-semibold text-stone-800">Waiting to Check</dt>
+                <dd className="mt-1 text-xl font-bold text-stone-950">
+                  {inboundEmail.pendingCount}
+                </dd>
+              </div>
+            </dl>
+
+            {inboundEmail.latestForwardingConfirmation ? (
+              <div
+                role="status"
+                className="space-y-2 rounded-xl border-2 border-amber-900 bg-amber-50 p-4 text-amber-950"
+              >
+                <h4 className="text-lg font-bold">Gmail Forwarding Confirmation Received</h4>
+                <p className="text-base">
+                  Received{' '}
+                  {formatLocalDateTime(
+                    inboundEmail.latestForwardingConfirmation.receivedAt,
+                    hunt.timezone,
+                  )}
+                  .
+                </p>
+                {inboundEmail.latestForwardingConfirmation.confirmationCode ? (
+                  <p className="text-lg font-bold">
+                    Confirmation code:{' '}
+                    <span className="rounded bg-white px-2 py-1 tracking-wider">
+                      {inboundEmail.latestForwardingConfirmation.confirmationCode}
+                    </span>
+                  </p>
+                ) : null}
+                {inboundEmail.latestForwardingConfirmation.confirmationUrl ? (
+                  <a
+                    href={inboundEmail.latestForwardingConfirmation.confirmationUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="tap-target inline-flex items-center rounded-xl bg-amber-900 px-5 py-3 text-lg font-bold text-white hover:bg-amber-800 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-amber-900"
+                  >
+                    Confirm Forwarding in Gmail
+                  </a>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {sourceNotice ? (
           <div

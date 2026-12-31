@@ -33,6 +33,9 @@ const app = await buildApp({
   emailSender: createEmailSender(),
   emailActionSecret: resolveEmailActionSecret(),
   appBaseUrl: process.env.WEB_APP_URL ?? BETTER_AUTH_URL,
+  inboundEmailWebhookSecret: process.env.INBOUND_EMAIL_WEBHOOK_SECRET?.trim() || undefined,
+  resendWebhookSecret: process.env.RESEND_WEBHOOK_SECRET?.trim() || undefined,
+  inboundEmailDomain: process.env.INBOUND_EMAIL_DOMAIN?.trim() || undefined,
   staticDistDir: STATIC_DIST_DIR,
   logger: true,
 });

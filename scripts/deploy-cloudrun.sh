@@ -17,6 +17,7 @@ LLM_MONTHLY_BUDGET_USD="${LLM_MONTHLY_BUDGET_USD:-10}"
 LLM_MODEL_FAST="${LLM_MODEL_FAST:-gemini-3.5-flash-lite}"
 LLM_MODEL_REASONING="${LLM_MODEL_REASONING:-gemini-helium}"
 EMAIL_FROM="${EMAIL_FROM:-}"
+INBOUND_EMAIL_DOMAIN="${INBOUND_EMAIL_DOMAIN:-}"
 WEB_APP_URL="${WEB_APP_URL:-}"
 BETTER_AUTH_URL="${BETTER_AUTH_URL:-}"
 BOOTSTRAP_ADMIN_EMAILS="${BOOTSTRAP_ADMIN_EMAILS:-}"
@@ -61,6 +62,9 @@ if [[ -n "${EXISTING_SERVICE}" ]]; then
   fi
   if [[ -z "${EMAIL_FROM}" ]]; then
     EMAIL_FROM="$(live_env EMAIL_FROM)"
+  fi
+  if [[ -z "${INBOUND_EMAIL_DOMAIN}" ]]; then
+    INBOUND_EMAIL_DOMAIN="$(live_env INBOUND_EMAIL_DOMAIN)"
   fi
   if [[ -z "${WEB_APP_URL}" ]]; then
     if [[ -z "${BETTER_AUTH_URL}" ]]; then
@@ -134,6 +138,14 @@ for secret_name in RESEND_API_KEY SENTRY_DSN EMAIL_ACTION_SECRET; do
   fi
 done
 
+OPTIONAL_API_SECRETS=()
+for secret_name in INBOUND_EMAIL_WEBHOOK_SECRET RESEND_WEBHOOK_SECRET; do
+  if secret_exists "${secret_name}"; then
+    OPTIONAL_API_SECRETS+=("${secret_name}=${secret_name}:latest")
+    echo "    Found optional API secret: ${secret_name}"
+  fi
+done
+
 API_SECRETS_LIST=(
   "DATABASE_URL=DATABASE_URL:latest"
   "BETTER_AUTH_SECRET=BETTER_AUTH_SECRET:latest"
@@ -141,6 +153,7 @@ API_SECRETS_LIST=(
   "GOOGLE_CLIENT_SECRET=GOOGLE_CLIENT_SECRET:latest"
   "GOOGLE_GENERATIVE_AI_API_KEY=GOOGLE_GENERATIVE_AI_API_KEY:latest"
   ${OPTIONAL_SHARED_SECRETS[@]+"${OPTIONAL_SHARED_SECRETS[@]}"}
+  ${OPTIONAL_API_SECRETS[@]+"${OPTIONAL_API_SECRETS[@]}"}
 )
 API_SECRETS="$(join_by_comma "${API_SECRETS_LIST[@]}")"
 
@@ -195,6 +208,9 @@ write_env_line "${API_ENV_FILE}" "BOOTSTRAP_ADMIN_EMAILS" "${BOOTSTRAP_ADMIN_EMA
 write_env_line "${API_ENV_FILE}" "OTEL_RECORD_LLM_IO" "false"
 if [[ -n "${EMAIL_FROM}" ]]; then
   write_env_line "${API_ENV_FILE}" "EMAIL_FROM" "${EMAIL_FROM}"
+fi
+if [[ -n "${INBOUND_EMAIL_DOMAIN}" ]]; then
+  write_env_line "${API_ENV_FILE}" "INBOUND_EMAIL_DOMAIN" "${INBOUND_EMAIL_DOMAIN}"
 fi
 if [[ -n "${BETTER_AUTH_URL}" ]]; then
   write_env_line "${API_ENV_FILE}" "BETTER_AUTH_URL" "${BETTER_AUTH_URL}"

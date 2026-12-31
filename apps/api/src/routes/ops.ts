@@ -1,11 +1,15 @@
 import {
   and,
   asc,
+  count,
   type Database,
   desc,
   eq,
+  houseHunts,
   inArray,
+  inboundEmails,
   ingestionSources,
+  ne,
   pipelineRuns,
 } from '@housing-scout/db';
 import {
@@ -21,8 +25,11 @@ import {
 import {
   ADAPTER_TYPES,
   ApiErrorEnvelopeSchema,
+  buildInboundForwardingAddress,
   CreateSourceRequestSchema,
   CreateSourceResponseSchema,
+  DEFAULT_INBOUND_EMAIL_DAILY_LIMIT,
+  getLocalDateString,
   HuntIdParamsSchema,
   HuntSourceParamsSchema,
   type IngestionSourceDetailDto,
@@ -51,6 +58,9 @@ export interface RegisterOpsRoutesOptions {
   adapters?: AdapterRegistry;
   evaluateCandidate?: typeof defaultEvaluateCandidate;
   manualRunTimeoutMs?: number;
+  inboundEmailDomain?: string;
+  inboundEmailDailyLimit?: number;
+  now?: () => Date;
 }
 
 function toSourceDetailDto(row: typeof ingestionSources.$inferSelect): IngestionSourceDetailDto {
@@ -120,6 +130,7 @@ function normalizeStageUsage(raw: unknown) {
 function normalizeTokenUsage(raw: Record<string, unknown>): PipelineTokenUsageDto {
   const byStageRaw =
     raw.byStage && typeof raw.byStage === 'object' ? (raw.byStage as Record<string, unknown>) : {};
+  const emailSplit = normalizeStageUsage(byStageRaw.emailSplit);
   const stage1 = normalizeStageUsage(byStageRaw.stage1);
   const stage2 = normalizeStageUsage(byStageRaw.stage2);
   return {
@@ -127,6 +138,7 @@ function normalizeTokenUsage(raw: Record<string, unknown>): PipelineTokenUsageDt
     completionTokens: asNonNegativeInt(raw.completionTokens),
     estimatedCostUsd: asNonNegativeNumber(raw.estimatedCostUsd),
     byStage: {
+      ...(emailSplit ? { emailSplit } : {}),
       ...(stage1 ? { stage1 } : {}),
       ...(stage2 ? { stage2 } : {}),
     },
@@ -187,8 +199,12 @@ function validateConfigUrls(config: Record<string, unknown>): void {
 export function registerOpsRoutes(app: FastifyInstance, options: RegisterOpsRoutesOptions): void {
   const typedApp = app.withTypeProvider<ZodTypeProvider>();
   const { db, requireAuth, adapters, evaluateCandidate } = options;
-  const activeAdapters = adapters ?? createDefaultAdapterRegistry();
+  const activeAdapters = adapters ?? createDefaultAdapterRegistry(db);
   const manualRunTimeoutMs = options.manualRunTimeoutMs ?? DEFAULT_MANUAL_RUN_TIMEOUT_MS;
+  const inboundEmailDomain = options.inboundEmailDomain ?? process.env.INBOUND_EMAIL_DOMAIN?.trim();
+  const inboundEmailDailyLimit =
+    options.inboundEmailDailyLimit ?? DEFAULT_INBOUND_EMAIL_DAILY_LIMIT;
+  const nowFn = options.now ?? (() => new Date());
   const requireOwner = createRequireHuntRole(db, 'owner');
 
   typedApp.route({
@@ -206,14 +222,95 @@ export function registerOpsRoutes(app: FastifyInstance, options: RegisterOpsRout
       },
     },
     handler: async (request, reply) => {
-      const rows = await db
-        .select()
-        .from(ingestionSources)
-        .where(eq(ingestionSources.huntId, request.params.huntId))
-        .orderBy(asc(ingestionSources.createdAt));
+      const { huntId } = request.params;
+      const [rows, huntRow] = await Promise.all([
+        db
+          .select()
+          .from(ingestionSources)
+          .where(eq(ingestionSources.huntId, huntId))
+          .orderBy(asc(ingestionSources.createdAt)),
+        db
+          .select({
+            inboundAlias: houseHunts.inboundAlias,
+            timezone: houseHunts.timezone,
+          })
+          .from(houseHunts)
+          .where(eq(houseHunts.id, huntId))
+          .limit(1)
+          .then((res) => res[0]),
+      ]);
+
+      let inboundEmail:
+        | {
+            alias: string;
+            address: string | null;
+            dailyLimit: number;
+            receivedToday: number;
+            pendingCount: number;
+            latestForwardingConfirmation: {
+              receivedAt: string;
+              confirmationCode: string | null;
+              confirmationUrl: string | null;
+            } | null;
+          }
+        | undefined;
+
+      if (huntRow) {
+        const localDate = getLocalDateString(nowFn(), huntRow.timezone);
+        const [todayRow, pendingRow, confirmRow] = await Promise.all([
+          db
+            .select({ total: count() })
+            .from(inboundEmails)
+            .where(
+              and(
+                eq(inboundEmails.huntId, huntId),
+                eq(inboundEmails.receivedLocalDate, localDate),
+                ne(inboundEmails.status, 'forwarding_confirmation'),
+              ),
+            )
+            .then((res) => res[0]),
+          db
+            .select({ total: count() })
+            .from(inboundEmails)
+            .where(and(eq(inboundEmails.huntId, huntId), eq(inboundEmails.status, 'pending')))
+            .then((res) => res[0]),
+          db
+            .select({
+              receivedAt: inboundEmails.receivedAt,
+              confirmationCode: inboundEmails.confirmationCode,
+              confirmationUrl: inboundEmails.confirmationUrl,
+            })
+            .from(inboundEmails)
+            .where(
+              and(
+                eq(inboundEmails.huntId, huntId),
+                eq(inboundEmails.status, 'forwarding_confirmation'),
+              ),
+            )
+            .orderBy(desc(inboundEmails.receivedAt))
+            .limit(1)
+            .then((res) => res[0]),
+        ]);
+
+        inboundEmail = {
+          alias: huntRow.inboundAlias,
+          address: buildInboundForwardingAddress(huntRow.inboundAlias, inboundEmailDomain),
+          dailyLimit: inboundEmailDailyLimit,
+          receivedToday: Number(todayRow?.total ?? 0),
+          pendingCount: Number(pendingRow?.total ?? 0),
+          latestForwardingConfirmation: confirmRow
+            ? {
+                receivedAt: confirmRow.receivedAt.toISOString(),
+                confirmationCode: confirmRow.confirmationCode,
+                confirmationUrl: confirmRow.confirmationUrl,
+              }
+            : null,
+        };
+      }
 
       return reply.code(200).send({
         sources: rows.map(toSourceDetailDto),
+        ...(inboundEmail ? { inboundEmail } : {}),
       });
     },
   });

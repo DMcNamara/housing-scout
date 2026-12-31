@@ -422,8 +422,26 @@ export const IngestionSourceDetailDtoSchema = z.object({
 });
 export type IngestionSourceDetailDto = z.infer<typeof IngestionSourceDetailDtoSchema>;
 
+export const ForwardingConfirmationDtoSchema = z.object({
+  receivedAt: z.string(),
+  confirmationCode: z.string().nullable(),
+  confirmationUrl: z.string().nullable(),
+});
+export type ForwardingConfirmationDto = z.infer<typeof ForwardingConfirmationDtoSchema>;
+
+export const InboundEmailSetupDtoSchema = z.object({
+  alias: z.string(),
+  address: z.string().nullable(),
+  dailyLimit: z.number().int().positive(),
+  receivedToday: z.number().int().nonnegative(),
+  pendingCount: z.number().int().nonnegative(),
+  latestForwardingConfirmation: ForwardingConfirmationDtoSchema.nullable(),
+});
+export type InboundEmailSetupDto = z.infer<typeof InboundEmailSetupDtoSchema>;
+
 export const ListSourcesResponseSchema = z.object({
   sources: z.array(IngestionSourceDetailDtoSchema),
+  inboundEmail: InboundEmailSetupDtoSchema.optional(),
 });
 export type ListSourcesResponse = z.infer<typeof ListSourcesResponseSchema>;
 
@@ -486,6 +504,7 @@ export const PipelineTokenUsageDtoSchema = z.object({
   completionTokens: z.number().int().nonnegative(),
   estimatedCostUsd: z.number().nonnegative(),
   byStage: z.object({
+    emailSplit: PipelineStageUsageDtoSchema.optional(),
     stage1: PipelineStageUsageDtoSchema.optional(),
     stage2: PipelineStageUsageDtoSchema.optional(),
   }),
