@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Migrates the database and rolls out images that are already in Artifact Registry.
+# .github/workflows/deploy.yml builds and pushes them, tagged with the full commit SHA.
 set -euo pipefail
 
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
@@ -10,12 +12,11 @@ fi
 REGION="${REGION:-us-east1}"
 REPO="${REPO:-housing-scout}"
 RUNTIME_SA="${RUNTIME_SA:-housing-scout-runtime@${PROJECT_ID}.iam.gserviceaccount.com}"
-TAG="${TAG:-$(git rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)}"
+TAG="${TAG:-$(git rev-parse HEAD)}"
 LLM_MONTHLY_BUDGET_USD="${LLM_MONTHLY_BUDGET_USD:-10}"
 LLM_MODEL_FAST="${LLM_MODEL_FAST:-gemini-3.5-flash-lite}"
 LLM_MODEL_REASONING="${LLM_MODEL_REASONING:-gemini-helium}"
 EMAIL_FROM="${EMAIL_FROM:-}"
-VITE_SENTRY_DSN="${VITE_SENTRY_DSN:-}"
 WEB_APP_URL="${WEB_APP_URL:-}"
 BETTER_AUTH_URL="${BETTER_AUTH_URL:-}"
 BOOTSTRAP_ADMIN_EMAILS="${BOOTSTRAP_ADMIN_EMAILS:-}"
@@ -150,15 +151,6 @@ WORKER_SECRETS_LIST=(
   ${OPTIONAL_SHARED_SECRETS[@]+"${OPTIONAL_SHARED_SECRETS[@]}"}
 )
 WORKER_SECRETS="$(join_by_comma "${WORKER_SECRETS_LIST[@]}")"
-
-echo "==> Building and pushing images via Cloud Build (tag: ${TAG})..."
-gcloud builds submit \
-  --project="${PROJECT_ID}" \
-  --region="${REGION}" \
-  --config=cloudbuild.yaml \
-  --substitutions="_REGION=${REGION},_REPO=${REPO},_TAG=${TAG},_VITE_SENTRY_DSN=${VITE_SENTRY_DSN}" \
-  --quiet \
-  .
 
 MIGRATE_ENV_FILE="${TMP_DIR}/migrate.env.yaml"
 : >"${MIGRATE_ENV_FILE}"
