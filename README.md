@@ -74,6 +74,7 @@ packages/
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Yes (for sign-in) | Yes | Google OAuth 2.0 authentication |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | M3+ only | Yes | Gemini API access for preference synthesis & evaluation |
 | `RESEND_API_KEY` | No (uses Mailpit) | Yes | Outbound transactional & digest emails |
+| `EMAIL_FROM` | No | Yes | Verified Resend sender address (a blank value uses a local placeholder) |
 | `SENTRY_DSN` | No | Recommended | Error tracking & OTLP trace ingestion (API & worker) |
 | `VITE_SENTRY_DSN` | No | Recommended | Browser tracing & `traceparent` propagation (`apps/web`) |
 

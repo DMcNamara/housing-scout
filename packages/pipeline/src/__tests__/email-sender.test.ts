@@ -12,6 +12,25 @@ function stubResend(status: number, body: unknown) {
   return fetchMock;
 }
 
+describe('default sender address', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ['', 'Housing Scout <noreply@housingscout.local>'],
+    ['  ', 'Housing Scout <noreply@housingscout.local>'],
+    ['Scout <scout@example.com>', 'Scout <scout@example.com>'],
+  ])('resolves EMAIL_FROM=%j to %j', async (envValue, expected) => {
+    vi.stubEnv('EMAIL_FROM', envValue);
+    const fetchMock = stubResend(200, { id: 'msg-1' });
+    await new ResendEmailSender({ apiKey: 're_test' }).send(message);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.from).toBe(expected);
+  });
+});
+
 describe('ResendEmailSender idempotency', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

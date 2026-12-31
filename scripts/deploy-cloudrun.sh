@@ -19,38 +19,66 @@ VITE_SENTRY_DSN="${VITE_SENTRY_DSN:-}"
 WEB_APP_URL="${WEB_APP_URL:-}"
 BETTER_AUTH_URL="${BETTER_AUTH_URL:-}"
 BOOTSTRAP_ADMIN_EMAILS="${BOOTSTRAP_ADMIN_EMAILS:-}"
-
-if [[ -n "${WEB_APP_URL}" && ! "${WEB_APP_URL}" =~ ^https:// ]]; then
-  echo "Error: WEB_APP_URL must start with https:// (avoid sourcing local http://localhost values from .env)." >&2
-  exit 1
-fi
-if [[ -n "${BETTER_AUTH_URL}" && ! "${BETTER_AUTH_URL}" =~ ^https:// ]]; then
-  echo "Error: BETTER_AUTH_URL must start with https:// (avoid sourcing local http://localhost values from .env)." >&2
-  exit 1
-fi
+WORKER_TASK_TIMEOUT_SECONDS="${WORKER_TASK_TIMEOUT_SECONDS:-900}"
 
 API_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/housing-scout-api:${TAG}"
 WORKER_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/housing-scout-worker:${TAG}"
 
-if [[ -z "${BOOTSTRAP_ADMIN_EMAILS}" ]]; then
-  BOOTSTRAP_ADMIN_EMAILS="$(
-    gcloud run services describe housing-scout-api \
-      --project="${PROJECT_ID}" \
-      --region="${REGION}" \
-      --format="value(spec.template.spec.containers[0].env.filter(name:BOOTSTRAP_ADMIN_EMAILS).extract(value).flatten())" \
-      --quiet 2>/dev/null || true
-  )"
+# Reads one plain env var from the live API service. gcloud errors abort the deploy, so a
+# failed lookup is never mistaken for an unset value.
+live_env() {
+  gcloud run services describe housing-scout-api \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --format="value(spec.template.spec.containers[0].env.filter(name:$1).extract(value).flatten())" \
+    --quiet
+}
+
+live_service_url() {
+  gcloud run services describe housing-scout-api \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --format="value(status.url)" \
+    --quiet
+}
+
+# `list` succeeds with empty output when the service does not exist yet (first deploy).
+EXISTING_SERVICE="$(
+  gcloud run services list \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --filter="metadata.name=housing-scout-api" \
+    --format="value(metadata.name)" \
+    --quiet
+)"
+
+# `--env-vars-file` replaces the whole environment, so carry live values forward up front:
+# every revision that receives traffic must already have its final URLs.
+if [[ -n "${EXISTING_SERVICE}" ]]; then
+  if [[ -z "${BOOTSTRAP_ADMIN_EMAILS}" ]]; then
+    BOOTSTRAP_ADMIN_EMAILS="$(live_env BOOTSTRAP_ADMIN_EMAILS)"
+  fi
+  if [[ -z "${EMAIL_FROM}" ]]; then
+    EMAIL_FROM="$(live_env EMAIL_FROM)"
+  fi
+  if [[ -z "${WEB_APP_URL}" ]]; then
+    if [[ -z "${BETTER_AUTH_URL}" ]]; then
+      BETTER_AUTH_URL="$(live_env BETTER_AUTH_URL)"
+    fi
+    WEB_APP_URL="$(live_env WEB_APP_URL)"
+    if [[ -z "${WEB_APP_URL}" ]]; then
+      WEB_APP_URL="$(live_service_url)"
+    fi
+  fi
+  BETTER_AUTH_URL="${BETTER_AUTH_URL:-${WEB_APP_URL}}"
 fi
 
-if [[ -z "${EMAIL_FROM}" ]]; then
-  EMAIL_FROM="$(
-    gcloud run services describe housing-scout-api \
-      --project="${PROJECT_ID}" \
-      --region="${REGION}" \
-      --format="value(spec.template.spec.containers[0].env.filter(name:EMAIL_FROM).extract(value).flatten())" \
-      --quiet 2>/dev/null || true
-  )"
-fi
+for url_name in WEB_APP_URL BETTER_AUTH_URL; do
+  if [[ -n "${!url_name}" && ! "${!url_name}" =~ ^https:// ]]; then
+    echo "Error: ${url_name} must start with https:// (avoid sourcing local http://localhost values from .env)." >&2
+    exit 1
+  fi
+done
 
 if [[ -z "${BOOTSTRAP_ADMIN_EMAILS}" ]]; then
   echo "Error: BOOTSTRAP_ADMIN_EMAILS is required for initial deploy." >&2
@@ -75,9 +103,19 @@ write_env_line() {
   printf '%s: %s\n' "${key}" "$(yaml_escape "${value}")" >>"${file}"
 }
 
+# Only NOT_FOUND means "absent". `--set-secrets` removes unlisted secrets, so any other failure
+# (permissions, network) must stop the deploy instead of silently dropping a live secret.
 secret_exists() {
   local name="$1"
-  gcloud secrets describe "${name}" --project="${PROJECT_ID}" --quiet >/dev/null 2>&1
+  local output
+  if output="$(gcloud secrets describe "${name}" --project="${PROJECT_ID}" --quiet 2>&1)"; then
+    return 0
+  fi
+  if [[ "${output}" == *NOT_FOUND* ]]; then
+    return 1
+  fi
+  echo "Error: could not check secret ${name}: ${output}" >&2
+  exit 1
 }
 
 join_by_comma() {
@@ -85,6 +123,7 @@ join_by_comma() {
   echo "$*"
 }
 
+# The `[@]+` form keeps empty arrays safe under `set -u` on macOS bash 3.2.
 echo "==> Checking optional secrets in Secret Manager..."
 OPTIONAL_SHARED_SECRETS=()
 for secret_name in RESEND_API_KEY SENTRY_DSN EMAIL_ACTION_SECRET; do
@@ -100,7 +139,7 @@ API_SECRETS_LIST=(
   "GOOGLE_CLIENT_ID=GOOGLE_CLIENT_ID:latest"
   "GOOGLE_CLIENT_SECRET=GOOGLE_CLIENT_SECRET:latest"
   "GOOGLE_GENERATIVE_AI_API_KEY=GOOGLE_GENERATIVE_AI_API_KEY:latest"
-  "${OPTIONAL_SHARED_SECRETS[@]}"
+  ${OPTIONAL_SHARED_SECRETS[@]+"${OPTIONAL_SHARED_SECRETS[@]}"}
 )
 API_SECRETS="$(join_by_comma "${API_SECRETS_LIST[@]}")"
 
@@ -108,7 +147,7 @@ WORKER_SECRETS_LIST=(
   "DATABASE_URL=DATABASE_URL:latest"
   "BETTER_AUTH_SECRET=BETTER_AUTH_SECRET:latest"
   "GOOGLE_GENERATIVE_AI_API_KEY=GOOGLE_GENERATIVE_AI_API_KEY:latest"
-  "${OPTIONAL_SHARED_SECRETS[@]}"
+  ${OPTIONAL_SHARED_SECRETS[@]+"${OPTIONAL_SHARED_SECRETS[@]}"}
 )
 WORKER_SECRETS="$(join_by_comma "${WORKER_SECRETS_LIST[@]}")"
 
@@ -189,18 +228,13 @@ gcloud run deploy housing-scout-api \
   --set-secrets="${API_SECRETS}" \
   --quiet
 
-SERVICE_URL="$(
-  gcloud run services describe housing-scout-api \
-    --project="${PROJECT_ID}" \
-    --region="${REGION}" \
-    --format="value(status.url)" \
-    --quiet
-)"
+SERVICE_URL="$(live_service_url)"
 SERVICE_URL="${SERVICE_URL%/}"
 
 RESOLVED_WEB_APP_URL="${WEB_APP_URL:-${SERVICE_URL}}"
 RESOLVED_BETTER_AUTH_URL="${BETTER_AUTH_URL:-${RESOLVED_WEB_APP_URL}}"
 
+# First deploy only: the service URL is unknown until the service exists.
 if [[ -z "${WEB_APP_URL}" || -z "${BETTER_AUTH_URL}" ]]; then
   echo "==> Updating API auth/web URLs to ${RESOLVED_WEB_APP_URL}..."
   gcloud run services update housing-scout-api \
@@ -216,6 +250,7 @@ write_env_line "${WORKER_ENV_FILE}" "NODE_ENV" "production"
 write_env_line "${WORKER_ENV_FILE}" "TZ" "UTC"
 write_env_line "${WORKER_ENV_FILE}" "DB_CONNECTION_TIMEOUT_MS" "10000"
 write_env_line "${WORKER_ENV_FILE}" "DB_POOL_MAX" "5"
+write_env_line "${WORKER_ENV_FILE}" "WORKER_TASK_TIMEOUT_SECONDS" "${WORKER_TASK_TIMEOUT_SECONDS}"
 write_env_line "${WORKER_ENV_FILE}" "LLM_MODEL_FAST" "${LLM_MODEL_FAST}"
 write_env_line "${WORKER_ENV_FILE}" "LLM_MODEL_REASONING" "${LLM_MODEL_REASONING}"
 write_env_line "${WORKER_ENV_FILE}" "LLM_MONTHLY_BUDGET_USD" "${LLM_MONTHLY_BUDGET_USD}"
@@ -235,7 +270,7 @@ gcloud run jobs deploy housing-scout-worker \
   --memory=512Mi \
   --cpu=1 \
   --max-retries=1 \
-  --task-timeout=900s \
+  --task-timeout="${WORKER_TASK_TIMEOUT_SECONDS}s" \
   --env-vars-file="${WORKER_ENV_FILE}" \
   --set-secrets="${WORKER_SECRETS}" \
   --quiet

@@ -37,6 +37,7 @@ export interface Stage2JudgeResult {
 export interface Stage2JudgeDeps {
   runner?: StructuredObjectRunner;
   modelId?: string;
+  abortSignal?: AbortSignal;
 }
 
 const STAGE2_INSTRUCTIONS = [
@@ -168,6 +169,7 @@ export async function judgeListing(
     prompt,
     schema: JudgeEvaluationOutputSchema,
     reasoning: 'medium',
+    abortSignal: deps.abortSignal,
   });
 
   const score = Number.isFinite(object.score)

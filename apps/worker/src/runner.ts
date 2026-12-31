@@ -62,6 +62,41 @@ export function parseWorkerArgs(argv: readonly string[]): WorkerArgs {
   return { mode, ...(huntId ? { huntId } : {}) };
 }
 
+/** Stop starting new work this long before Cloud Run ends the task. */
+const STOP_MARGIN_SECONDS = 120;
+/** Cancel in-flight LLM calls this long before Cloud Run ends the task. */
+const CANCEL_MARGIN_SECONDS = 30;
+
+export interface WorkerSignals {
+  /** Finish the current candidate or hunt, then stop. */
+  stop: AbortSignal;
+  /** Also cancel the in-flight evaluation. */
+  cancel: AbortSignal;
+}
+
+/**
+ * Builds shutdown signals from `WORKER_TASK_TIMEOUT_SECONDS` (the Cloud Run task timeout) and
+ * `terminate` (SIGTERM), so a run records its results before the process is killed.
+ */
+export function createWorkerSignals(
+  terminate: AbortSignal,
+  env: NodeJS.ProcessEnv = process.env,
+): WorkerSignals {
+  const raw = env.WORKER_TASK_TIMEOUT_SECONDS?.trim();
+  if (!raw) {
+    return { stop: terminate, cancel: terminate };
+  }
+  const seconds = Number(raw);
+  if (!Number.isInteger(seconds) || seconds <= STOP_MARGIN_SECONDS || seconds > 86_400) {
+    throw new Error(
+      `WORKER_TASK_TIMEOUT_SECONDS must be a whole number from ${STOP_MARGIN_SECONDS + 1} to 86400.`,
+    );
+  }
+  const before = (marginSeconds: number) =>
+    AbortSignal.any([terminate, AbortSignal.timeout((seconds - marginSeconds) * 1000)]);
+  return { stop: before(STOP_MARGIN_SECONDS), cancel: before(CANCEL_MARGIN_SECONDS) };
+}
+
 export interface RunWorkerOptions {
   huntId?: string;
   adapters?: AdapterRegistry;
@@ -69,6 +104,7 @@ export interface RunWorkerOptions {
   now?: () => Date;
   budgetUsd?: number;
   signal?: AbortSignal;
+  evaluationSignal?: AbortSignal;
 }
 
 export interface WorkerHuntOutcome {
@@ -116,6 +152,7 @@ export async function runWorker(
   };
 
   for (const hunt of huntRows) {
+    if (options.signal?.aborted) break;
     await tracer.startActiveSpan('worker.hunt.ingest', async (span) => {
       span.setAttribute('hunt.id', hunt.id);
       try {
@@ -136,6 +173,7 @@ export async function runWorker(
           now: options.now,
           budgetUsd: options.budgetUsd,
           signal: options.signal,
+          evaluationSignal: options.evaluationSignal,
         });
 
         if (result.status === 'completed') {
@@ -223,6 +261,7 @@ export interface RunDigestWorkerOptions {
   emailActionSecret: string;
   now?: () => Date;
   windowMinutes?: number;
+  signal?: AbortSignal;
 }
 
 export interface DigestWorkerSummary {
@@ -266,6 +305,7 @@ export async function runDigestWorker(
   };
 
   for (const hunt of huntRows) {
+    if (options.signal?.aborted) break;
     await tracer.startActiveSpan('worker.hunt.digest', async (span) => {
       span.setAttribute('hunt.id', hunt.id);
       try {

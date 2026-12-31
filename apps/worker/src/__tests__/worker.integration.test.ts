@@ -1057,6 +1057,43 @@ describe('worker ingestion, seen_listings dedup & advisory lock (integration)', 
     }
   });
 
+  it('saves LLM usage as it goes and finalizes the run when cancelled mid-evaluation', async () => {
+    const { hunt } = await seedHunt('Worker Shutdown Test');
+    const docs = [1, 2, 3].map((id) => ({
+      id: 9100 + id,
+      slug: `shutdown-${id}`,
+      title: `Shutdown ${id}`,
+      html: `<p>Studio ${id} rent $1500</p>`,
+    }));
+    const shutdown = new AbortController();
+    let calls = 0;
+    let costSavedBeforeCancel: unknown;
+    const evaluate: typeof evaluateCandidate = async (input) => {
+      calls += 1;
+      if (calls === 1) return makeEvalResult({ rent: 1500, score: 80, tier: 'strong' });
+      const [midRun] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.huntId, hunt.id));
+      costSavedBeforeCancel = midRun?.tokenUsage.estimatedCostUsd;
+      shutdown.abort();
+      expect(input.abortSignal?.aborted).toBe(true);
+      throw new Error('aborted');
+    };
+
+    await runWorker(db, {
+      huntId: hunt.id,
+      adapters: new Map<AdapterType, IngestionAdapter>([['lihp', makeWpRestAdapter(() => docs)]]),
+      evaluateCandidate: evaluate,
+      budgetUsd: 10,
+      signal: shutdown.signal,
+      evaluationSignal: shutdown.signal,
+    });
+
+    expect(calls).toBe(2);
+    expect(costSavedBeforeCancel).toBe(0.0025);
+    const [run] = await db.select().from(pipelineRuns).where(eq(pipelineRuns.huntId, hunt.id));
+    expect(run?.completedAt).not.toBeNull();
+    expect(run?.tokenUsage.estimatedCostUsd).toBe(0.0025);
+  });
+
   it('reports failed hunt & captures Sentry exception when all sources fail, and finalizes pipeline_runs on unexpected errors', async () => {
     const { hunt } = await seedHunt('M6 All Sources Failed Test');
     const captureMock = vi.mocked(Sentry.captureException);

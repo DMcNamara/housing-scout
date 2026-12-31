@@ -27,6 +27,7 @@ export interface Stage1ExtractResult {
 export interface Stage1ExtractDeps {
   runner?: StructuredObjectRunner;
   modelId?: string;
+  abortSignal?: AbortSignal;
 }
 
 const STAGE1_INSTRUCTIONS = [
@@ -100,6 +101,7 @@ export async function extractListingFeatures(
     prompt,
     schema: ExtractedFeaturesOutputSchema,
     reasoning: 'low',
+    abortSignal: deps.abortSignal,
   });
 
   // Include title in quote verification source text so title-stated facts stay grounded.

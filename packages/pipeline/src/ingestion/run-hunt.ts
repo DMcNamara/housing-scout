@@ -67,7 +67,10 @@ export interface RunHuntIngestionOptions {
   onError?: (err: unknown, context: RunHuntErrorContext) => void;
   now?: () => Date;
   budgetUsd?: number;
+  /** Stops the run between candidates, letting the current evaluation finish. */
   signal?: AbortSignal;
+  /** Also cancels an in-flight evaluation, for when the process is about to be killed. */
+  evaluationSignal?: AbortSignal;
 }
 
 export interface CompletedPipelineRun {
@@ -215,6 +218,20 @@ export async function runHuntIngestion(
     if (!createdRun) {
       throw new Error('Failed to create pipeline_runs record.');
     }
+
+    // Saved after every evaluation so a killed process still counts toward the monthly budget.
+    const saveTokenUsage = async () => {
+      try {
+        await db.update(pipelineRuns).set({ tokenUsage }).where(eq(pipelineRuns.id, createdRun.id));
+      } catch (err) {
+        // The next save or the final update writes the same running totals.
+        options.onError?.(err, {
+          huntId: hunt.id,
+          stage: 'persist',
+          code: 'TOKEN_USAGE_SAVE_FAILED',
+        });
+      }
+    };
 
     let completedAt: Date | null = null;
     let fatalError = false;
@@ -508,6 +525,7 @@ export async function runHuntIngestion(
               rawText: candidate.rawText,
               location,
               hudLimits,
+              abortSignal: options.evaluationSignal,
               budgetStatus: {
                 spentUsd: currentSpent,
                 budgetUsd: budget.budgetUsd,
@@ -530,6 +548,7 @@ export async function runHuntIngestion(
             if (err instanceof CandidateEvaluationError) {
               mergeTokenUsage(tokenUsage, err.tokenTotals);
               inRunCostUsd = Number((inRunCostUsd + err.tokenTotals.estimatedCostUsd).toFixed(6));
+              await saveTokenUsage();
               recordSourceError({
                 sourceId: source.id,
                 adapterType: source.adapterType,
@@ -571,6 +590,7 @@ export async function runHuntIngestion(
           inRunCostUsd = Number(
             (inRunCostUsd + evalResult.tokenTotals.estimatedCostUsd).toFixed(6),
           );
+          await saveTokenUsage();
           stats.extracted += 1;
 
           if (evalResult.disposition === 'rejected_hard_filter') {

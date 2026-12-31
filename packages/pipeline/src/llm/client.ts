@@ -14,6 +14,7 @@ export interface GenerateStructuredObjectOptions<TSchema extends z.ZodType> {
   reasoning?: LlmReasoningEffort;
   recordInputs?: boolean;
   recordOutputs?: boolean;
+  abortSignal?: AbortSignal;
 }
 
 export interface GenerateStructuredObjectResult<T> {
@@ -39,6 +40,7 @@ export async function generateStructuredObject<TSchema extends z.ZodType>(
     prompt: options.prompt,
     output: Output.object({ schema: options.schema }),
     ...(options.reasoning ? { reasoning: options.reasoning } : {}),
+    ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
     telemetry: {
       functionId: options.functionId,
       recordInputs: options.recordInputs ?? defaultRecordIo,

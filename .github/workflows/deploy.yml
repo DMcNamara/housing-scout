@@ -1,7 +1,9 @@
 name: Deploy Cloud Run
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
@@ -19,11 +21,17 @@ jobs:
     if: >-
       vars.GCP_PROJECT_ID != '' &&
       vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' &&
-      vars.GCP_SERVICE_ACCOUNT != ''
+      vars.GCP_SERVICE_ACCOUNT != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Deploy exactly the commit CI passed on, not whatever main points to now.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
@@ -40,11 +48,12 @@ jobs:
           REGION: ${{ vars.GCP_REGION || 'us-east1' }}
           REPO: ${{ vars.GCP_ARTIFACT_REPO || 'housing-scout' }}
           RUNTIME_SA: ${{ vars.GCP_RUNTIME_SERVICE_ACCOUNT }}
-          BOOTSTRAP_ADMIN_EMAILS: ${{ vars.BOOTSTRAP_ADMIN_EMAILS }}
+          # A secret, because variables are printed unmasked in public Actions logs.
+          BOOTSTRAP_ADMIN_EMAILS: ${{ secrets.BOOTSTRAP_ADMIN_EMAILS }}
           EMAIL_FROM: ${{ vars.EMAIL_FROM }}
           WEB_APP_URL: ${{ vars.WEB_APP_URL }}
           BETTER_AUTH_URL: ${{ vars.BETTER_AUTH_URL }}
           LLM_MONTHLY_BUDGET_USD: ${{ vars.LLM_MONTHLY_BUDGET_USD || '10' }}
           VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
-          TAG: ${{ github.sha }}
+          TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: ./scripts/deploy-cloudrun.sh

@@ -10,3 +10,4 @@ coverage/
 *.log
 .local/
 GEMINI.md
+gha-creds-*.json
