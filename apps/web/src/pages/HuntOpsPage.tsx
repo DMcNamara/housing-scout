@@ -16,6 +16,7 @@ import { OpsOverview } from '../components/ops/OpsOverview.js';
 import { OpsTable } from '../components/ops/OpsTable.js';
 import {
   ApiError,
+  createHuntSource,
   fetchHuntDetail,
   fetchOpsSummary,
   listHuntRuns,
@@ -33,11 +34,14 @@ const ADAPTER_LABELS: Record<AdapterType, string> = {
   manual: 'Manual Paste & URL Submissions',
   inbound_email: 'Forwarded Email Alerts (v1.1)',
   nys_housing: 'NY Housing Search (v1.1)',
-  nyc_housing_connect: 'NYC Housing Connect (v1.1)',
+  nyc_housing_connect: 'NYC Housing Connect',
   housing_navigator_ma: 'Housing Navigator MA (v1.1)',
 };
 
-const RUNNABLE_SCHEDULED_ADAPTERS: ReadonlySet<AdapterType> = new Set(['lihp']);
+const RUNNABLE_SCHEDULED_ADAPTER_LIST = ['lihp', 'nyc_housing_connect'] as const;
+const RUNNABLE_SCHEDULED_ADAPTERS: ReadonlySet<AdapterType> = new Set(
+  RUNNABLE_SCHEDULED_ADAPTER_LIST,
+);
 
 const SOURCE_STATUS_DISPLAY: Record<
   IngestionLastStatus | 'never',
@@ -117,6 +121,7 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
     null,
   );
   const [togglingSourceId, setTogglingSourceId] = useState<string | null>(null);
+  const [addingAdapter, setAddingAdapter] = useState<AdapterType | null>(null);
   const [sourceNotice, setSourceNotice] = useState<{
     kind: 'success' | 'error';
     text: string;
@@ -220,6 +225,39 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
     }
   }
 
+  async function handleAddSource(adapterType: AdapterType) {
+    setAddingAdapter(adapterType);
+    setSourceNotice(null);
+    try {
+      const label = ADAPTER_LABELS[adapterType];
+      await createHuntSource(huntId, {
+        adapterType,
+        label,
+        config: {},
+        enabled: true,
+      });
+      setSourceNotice({
+        kind: 'success',
+        text: `Added "${label}". Select Run Sources Now to check it right away.`,
+      });
+      await invalidateOpsQueries();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setSourceNotice({
+          kind: 'error',
+          text: `"${ADAPTER_LABELS[adapterType]}" is already added to this search.`,
+        });
+      } else {
+        setSourceNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Unable to add that source right now.',
+        });
+      }
+    } finally {
+      setAddingAdapter(null);
+    }
+  }
+
   if (detailQuery.isLoading) {
     return <p className="text-lg text-stone-800">Loading sources and run history…</p>;
   }
@@ -260,6 +298,10 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
   }
 
   const sources = sourcesQuery.data?.sources ?? [];
+  const configuredAdapters = new Set(sources.map((s) => s.adapterType));
+  const addableAdapters = RUNNABLE_SCHEDULED_ADAPTER_LIST.filter(
+    (adapterType) => !configuredAdapters.has(adapterType),
+  );
   const runs = runsQuery.data?.runs ?? [];
   const budget = runsQuery.data?.monthlyBudget;
 
@@ -375,6 +417,32 @@ export function HuntOpsPage({ huntId }: HuntOpsPageProps) {
             }`}
           >
             {sourceNotice.text}
+          </div>
+        ) : null}
+
+        {!sourcesQuery.isLoading && addableAdapters.length > 0 ? (
+          <div className="rounded-2xl border-2 border-stone-300 bg-stone-50 p-5">
+            <h3 className="text-xl font-bold text-stone-950">Add a Listing Source</h3>
+            <p className="mt-1 text-lg text-stone-800">
+              Include another regional listing source in automatic checks for this search.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-3">
+              {addableAdapters.map((adapterType) => (
+                <button
+                  key={adapterType}
+                  type="button"
+                  disabled={addingAdapter !== null}
+                  onClick={() => {
+                    void handleAddSource(adapterType);
+                  }}
+                  className="tap-target inline-flex items-center rounded-xl border-2 border-blue-900 bg-white px-5 py-3 text-lg font-bold text-blue-950 hover:bg-blue-50 disabled:opacity-60 focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-blue-800"
+                >
+                  {addingAdapter === adapterType
+                    ? `Adding ${ADAPTER_LABELS[adapterType]}…`
+                    : `Add ${ADAPTER_LABELS[adapterType]}`}
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
 

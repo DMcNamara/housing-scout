@@ -171,15 +171,17 @@ function toPipelineRunDto(row: typeof pipelineRuns.$inferSelect): PipelineRunDto
   };
 }
 
-function validateConfigBaseUrl(config: Record<string, unknown>): void {
-  const baseUrl = config.baseUrl;
-  if (baseUrl === undefined || baseUrl === null || baseUrl === '') {
-    return;
+function validateConfigUrls(config: Record<string, unknown>): void {
+  for (const key of ['baseUrl', 'portalBaseUrl'] as const) {
+    const value = config[key];
+    if (value === undefined || value === null || value === '') {
+      continue;
+    }
+    if (typeof value !== 'string') {
+      throw new ManualFetchError('INVALID_URL', `Source ${key} must be a valid HTTPS URL.`);
+    }
+    validateManualFetchUrl(value);
   }
-  if (typeof baseUrl !== 'string') {
-    throw new ManualFetchError('INVALID_URL', 'Source baseUrl must be a valid HTTPS URL.');
-  }
-  validateManualFetchUrl(baseUrl);
 }
 
 export function registerOpsRoutes(app: FastifyInstance, options: RegisterOpsRoutesOptions): void {
@@ -266,7 +268,7 @@ export function registerOpsRoutes(app: FastifyInstance, options: RegisterOpsRout
       }
 
       try {
-        validateConfigBaseUrl(request.body.config);
+        validateConfigUrls(request.body.config);
       } catch (err) {
         if (err instanceof SsrfBlockedError) {
           return sendApiError(reply, 400, 'SSRF_BLOCKED', err.message, request.id);
@@ -317,7 +319,7 @@ export function registerOpsRoutes(app: FastifyInstance, options: RegisterOpsRout
     handler: async (request, reply) => {
       if (request.body.config !== undefined) {
         try {
-          validateConfigBaseUrl(request.body.config);
+          validateConfigUrls(request.body.config);
         } catch (err) {
           if (err instanceof SsrfBlockedError) {
             return sendApiError(reply, 400, 'SSRF_BLOCKED', err.message, request.id);

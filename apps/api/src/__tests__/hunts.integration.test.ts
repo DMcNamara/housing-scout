@@ -593,6 +593,32 @@ describe('M3 hunts, RBAC, income redaction & collaborator allowlist integration'
         id: tempAllowId,
         kind: 'allowed_email',
       });
+
+      // Creating a Queens hunt auto-provisions nyc_housing_connect alongside lihp and manual.
+      const nycCreateRes = await app.inject({
+        method: 'POST',
+        url: '/api/hunts',
+        headers: { cookie: ownerCookie },
+        payload: {
+          name: "Mom's Queens & Brooklyn Search",
+          timezone: 'America/New_York',
+          digestTimeLocal: '08:30',
+          structuredCriteria: {
+            ...sampleCriteria,
+            jurisdictions: [{ state: 'NY', countyOrBorough: 'Queens' }],
+          },
+          freeFormGoals: 'Near subway with elevator.',
+          preferencesOverride: stubPreferencesDoc,
+        },
+      });
+      expect(nycCreateRes.statusCode).toBe(201);
+      const nycCreated = nycCreateRes.json() as HuntDetailResponse;
+      expect(nycCreated.sources.map((s) => s.adapterType).sort()).toEqual([
+        'lihp',
+        'manual',
+        'nyc_housing_connect',
+      ]);
+      await db.delete(houseHunts).where(eq(houseHunts.id, nycCreated.hunt.id));
     } finally {
       await app.close();
     }

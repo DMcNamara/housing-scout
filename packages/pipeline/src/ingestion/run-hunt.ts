@@ -24,6 +24,7 @@ import {
   sanitizeCriteriaForLlm,
 } from '@housing-scout/shared';
 import { LihpAdapter } from '../adapters/lihp-adapter.js';
+import { NycHousingConnectAdapter } from '../adapters/nyc-housing-connect-adapter.js';
 import type { AdapterRegistry, IngestionAdapter, RawCandidate } from '../adapters/types.js';
 import {
   checkMonthlyLlmBudget,
@@ -46,7 +47,11 @@ import {
 
 export function createDefaultAdapterRegistry(): AdapterRegistry {
   const lihp = new LihpAdapter();
-  return new Map<AdapterType, IngestionAdapter>([[lihp.adapterType, lihp]]);
+  const nycHousingConnect = new NycHousingConnectAdapter();
+  return new Map<AdapterType, IngestionAdapter>([
+    [lihp.adapterType, lihp],
+    [nycHousingConnect.adapterType, nycHousingConnect],
+  ]);
 }
 
 export interface RunHuntErrorContext {
