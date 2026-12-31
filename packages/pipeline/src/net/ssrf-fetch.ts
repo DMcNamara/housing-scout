@@ -57,11 +57,12 @@ export type DnsLookupAll = (hostname: string) => Promise<ResolvedAddress[]>;
 export type FetchLike = (
   input: string,
   init: {
-    method: 'GET';
+    method: 'GET' | 'POST';
     redirect: 'manual';
     dispatcher: Dispatcher;
     signal: AbortSignal;
     headers: Record<string, string>;
+    body?: string;
   },
 ) => Promise<{
   ok: boolean;
@@ -80,6 +81,9 @@ export interface SafeFetchOptions {
 }
 
 export interface SafeTextFetchOptions extends SafeFetchOptions {
+  method?: 'GET' | 'POST';
+  body?: string;
+  contentTypeHeader?: string;
   allowedContentTypes?: readonly string[];
   acceptHeader?: string;
   signal?: AbortSignal;
@@ -499,6 +503,8 @@ export async function fetchSafeText(
   }
 
   let nextUrl = rawUrl;
+  let currentMethod: 'GET' | 'POST' = options.method ?? 'GET';
+  let currentBody: string | undefined = options.body;
   let redirects = 0;
 
   try {
@@ -518,17 +524,23 @@ export async function fetchSafeText(
         },
       });
 
+      const requestHeaders: Record<string, string> = {
+        'user-agent': userAgent,
+        accept: acceptHeader,
+        ...(currentMethod === 'POST' && currentBody !== undefined && options.contentTypeHeader
+          ? { 'content-type': options.contentTypeHeader }
+          : {}),
+      };
+
       let response: Awaited<ReturnType<FetchLike>>;
       try {
         response = await fetchImpl(currentUrl.toString(), {
-          method: 'GET',
+          method: currentMethod,
           redirect: 'manual',
           dispatcher: agent,
           signal: controller.signal,
-          headers: {
-            'user-agent': userAgent,
-            accept: acceptHeader,
-          },
+          headers: requestHeaders,
+          ...(currentMethod === 'POST' && currentBody !== undefined ? { body: currentBody } : {}),
         });
       } catch (err) {
         await agent.destroy().catch(() => undefined);
@@ -561,6 +573,10 @@ export async function fetchSafeText(
             'TOO_MANY_REDIRECTS',
             'That website redirected too many times. Please open it and paste the listing text instead.',
           );
+        }
+        if (response.status === 301 || response.status === 302 || response.status === 303) {
+          currentMethod = 'GET';
+          currentBody = undefined;
         }
         redirects += 1;
         try {

@@ -13,6 +13,7 @@ import {
 } from '@housing-scout/db';
 import {
   synthesizePreferences as defaultSynthesizePreferences,
+  resolveNycBoroughIdsFromCriteria,
   type SynthesizePreferencesFn,
 } from '@housing-scout/pipeline';
 import {
@@ -264,6 +265,9 @@ export function registerHuntRoutes(app: FastifyInstance, options: RegisterHuntRo
           digestSubscribed: true,
         });
 
+        const includeNycHousingConnect =
+          resolveNycBoroughIdsFromCriteria(request.body.structuredCriteria).length > 0;
+
         await tx.insert(ingestionSources).values([
           {
             huntId: created.id,
@@ -272,6 +276,17 @@ export function registerHuntRoutes(app: FastifyInstance, options: RegisterHuntRo
             config: {},
             enabled: true,
           },
+          ...(includeNycHousingConnect
+            ? [
+                {
+                  huntId: created.id,
+                  adapterType: 'nyc_housing_connect' as const,
+                  label: 'NYC Housing Connect',
+                  config: {},
+                  enabled: true,
+                },
+              ]
+            : []),
           {
             huntId: created.id,
             adapterType: 'manual',

@@ -32,7 +32,7 @@
 | Method & Path | Min Role | Request Body / Params | Response & Behavior |
 | :--- | :--- | :--- | :--- |
 | `GET /api/hunts` | Authenticated | — | Returns caller's hunts, role (`owner`\|`editor`\|`viewer`), and active match counts. |
-| `POST /api/hunts` | Authenticated | `{ name, timezone?, digestTimeLocal?, structuredCriteria, freeFormGoals, preferencesOverride? }` | Creates `house_hunts` (top-level `timezone` & `digest_time_local`), inserts `owner` into `house_hunt_members`, synthesizes `preferences_doc` + deterministic `rendered_prompt` via `LLM_MODEL_REASONING` (stripping `annualGrossIncomeUsd`), and auto-provisions default `lihp` and `manual` sources. Returns `201`. |
+| `POST /api/hunts` | Authenticated | `{ name, timezone?, digestTimeLocal?, structuredCriteria, freeFormGoals, preferencesOverride? }` | Creates `house_hunts` (top-level `timezone` & `digest_time_local`), inserts `owner` into `house_hunt_members`, synthesizes `preferences_doc` + deterministic `rendered_prompt` via `LLM_MODEL_REASONING` (stripping `annualGrossIncomeUsd`), and auto-provisions default `lihp` and `manual` sources (plus `nyc_housing_connect` when criteria overlap NYC boroughs). Returns `201`. |
 | `POST /api/hunts/preview-preferences` | Authenticated | `{ structuredCriteria, freeFormGoals }` | Synthesizes draft `preferences_doc` + `renderedPrompt` for Setup Wizard Step 3 before final hunt creation. |
 | `GET /api/hunts/:huntId` | `viewer+` | — | Returns hunt config (`annualGrossIncomeUsd` redacted for non-`owner` roles!), `preferences_doc`, collaborators, active sources, and (for `owner` only) pending `house_hunt_allowed_emails`. |
 | `PATCH /api/hunts/:huntId/criteria` | `owner` | `{ structuredCriteria?, timezone?, digestTimeLocal? }` | Validates and updates criteria/schedule (changes take effect on subsequent runs; retroactive re-evaluation of `seen_listings` is post-v1). |
@@ -55,7 +55,7 @@
 | Method & Path | Auth / Min Role | Request Body | Response & Behavior |
 | :--- | :--- | :--- | :--- |
 | `GET /api/hunts/:huntId/sources` | `owner` | — | Lists configured `ingestion_sources` and health metadata. |
-| `POST /api/hunts/:huntId/sources` | `owner` | `{ adapterType, label, config, enabled }` | Registers a runnable source adapter on the hunt (`400 ADAPTER_NOT_IMPLEMENTED` for unavailable v1.1 adapters; `409 SOURCE_ALREADY_EXISTS` for duplicate `adapterType` on the same hunt; SSRF check on `config.baseUrl`). |
+| `POST /api/hunts/:huntId/sources` | `owner` | `{ adapterType, label, config, enabled }` | Registers a runnable source adapter on the hunt (`400 ADAPTER_NOT_IMPLEMENTED` for unavailable v1.1 adapters; `409 SOURCE_ALREADY_EXISTS` for duplicate `adapterType` on the same hunt; SSRF check on `config.baseUrl` and `config.portalBaseUrl`). |
 | `PATCH /api/hunts/:huntId/sources/:sourceId` | `owner` | `{ label?, config?, enabled? }` | Updates adapter settings or toggles `enabled`. |
 | `POST /api/hunts/:huntId/runs` | `owner` | `{ sourceIds?: string[] }` | Runs hunt ingestion + evaluation guarded by `pg_try_advisory_lock(hashtext(huntId))` with a bounded request timeout (`45s` default, returning `409 RUN_ALREADY_IN_PROGRESS` if locked; normal scheduled execution runs via `apps/worker` on Cloud Scheduler). |
 | `GET /api/hunts/:huntId/runs` | `owner` | `?limit=25` | Returns `pipeline_runs` telemetry (`stats`, `token_usage`, `errors`, `durationMs`) and `monthlyBudget` (`allowed`, `spentUsd`, `budgetUsd`, `remainingUsd`). |

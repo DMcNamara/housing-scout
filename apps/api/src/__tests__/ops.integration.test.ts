@@ -332,14 +332,42 @@ describe('Owner Ops /sources & /runs API (integration)', () => {
       url: `/api/hunts/${hunt.id}/sources`,
       headers: { cookie: owner.cookie },
       payload: {
-        adapterType: 'nyc_housing_connect',
-        label: 'NYC Housing Connect',
+        adapterType: 'nys_housing',
+        label: 'NY Housing Search',
         config: {},
         enabled: true,
       },
     });
     expect(unimplRes.statusCode).toBe(400);
     expect(unimplRes.json().error.code).toBe('ADAPTER_NOT_IMPLEMENTED');
+
+    // Allow adding nyc_housing_connect (now registered in default adapter registry).
+    const { app: nycApp, hunt: nycHunt, owner: nycOwner } = await setupAppAndHunt();
+    const addNycRes = await nycApp.inject({
+      method: 'POST',
+      url: `/api/hunts/${nycHunt.id}/sources`,
+      headers: { cookie: nycOwner.cookie },
+      payload: {
+        adapterType: 'nyc_housing_connect',
+        label: 'NYC Housing Connect',
+        config: {},
+        enabled: true,
+      },
+    });
+    expect(addNycRes.statusCode).toBe(201);
+    const nycSourceId = addNycRes.json().source.id as string;
+
+    // Reject SSRF portalBaseUrl on PATCH config update.
+    const ssrfPortalRes = await nycApp.inject({
+      method: 'PATCH',
+      url: `/api/hunts/${nycHunt.id}/sources/${nycSourceId}`,
+      headers: { cookie: nycOwner.cookie },
+      payload: {
+        config: { portalBaseUrl: 'http://169.254.169.254/latest/meta-data/' },
+      },
+    });
+    expect(ssrfPortalRes.statusCode).toBe(400);
+    await nycApp.close();
 
     // Reject SSRF baseUrl on PATCH config update.
     const ssrfRes = await app.inject({

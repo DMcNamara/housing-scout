@@ -4,6 +4,7 @@ import {
   createPinnedLookup,
   type FetchLike,
   fetchSafeListingUrl,
+  fetchSafeText,
   isPrivateOrReservedIp,
   ManualFetchError,
   SsrfBlockedError,
@@ -400,5 +401,134 @@ describe('fetchSafeListingUrl redirects, limits & parsing (specs/04 §4)', () =>
     expect(result.rawText).not.toContain('alert(');
     expect(result.rawText).not.toContain('Home | About | Login');
     expect(result.rawText).not.toContain('Copyright 2026');
+  });
+});
+
+/**
+ * POST JSON & redirect semantics for SSRF-hardened `fetchSafeText`.
+ * Covers `specs/04-ingestion-adapters.md §2` & `§4`.
+ */
+describe('fetchSafeText POST JSON & redirects (specs/04 §2, §4)', () => {
+  it('sends POST JSON with content-type and accepts JSON response', async () => {
+    const resolveHost = vi
+      .fn()
+      .mockResolvedValue([{ address: '93.184.216.34', family: 4 as const }]);
+    const fetchImpl = vi.fn<FetchLike>(async (_url, init) => {
+      expect(init.method).toBe('POST');
+      expect(init.headers['content-type']).toBe('application/json');
+      expect(init.headers.accept).toBe('application/json');
+      expect(init.body).toBe('{"HouseholdType":2}');
+      return makeStreamResponse('{"rentals":[]}', {
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      });
+    });
+
+    const result = await fetchSafeText('https://api.example.org/search', {
+      method: 'POST',
+      body: '{"HouseholdType":2}',
+      contentTypeHeader: 'application/json',
+      allowedContentTypes: ['application/json'],
+      acceptHeader: 'application/json',
+      resolveHost,
+      fetchImpl,
+    });
+
+    expect(result.bodyText).toBe('{"rentals":[]}');
+    expect(result.contentType).toBe('application/json');
+  });
+
+  it('blocks POST requests targeting private or metadata IPs before connecting', async () => {
+    const resolveHost = vi
+      .fn()
+      .mockResolvedValue([{ address: '169.254.169.254', family: 4 as const }]);
+    const fetchImpl = vi.fn<FetchLike>();
+
+    await expect(
+      fetchSafeText('https://meta.example.org/api', {
+        method: 'POST',
+        body: '{}',
+        contentTypeHeader: 'application/json',
+        allowedContentTypes: ['application/json'],
+        resolveHost,
+        fetchImpl,
+      }),
+    ).rejects.toBeInstanceOf(SsrfBlockedError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('switches POST to GET and drops body/content-type on 303 redirect', async () => {
+    const resolveHost = vi
+      .fn()
+      .mockResolvedValue([{ address: '93.184.216.34', family: 4 as const }]);
+    const calls: Array<{ method: string; body?: string; contentType?: string }> = [];
+    const fetchImpl = vi.fn<FetchLike>(async (url, init) => {
+      calls.push({
+        method: init.method,
+        body: init.body,
+        contentType: init.headers['content-type'],
+      });
+      if (url.endsWith('/start')) {
+        return makeStreamResponse('', {
+          status: 303,
+          headers: { location: 'https://api.example.org/done' },
+        });
+      }
+      return makeStreamResponse('{"ok":true}', {
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const result = await fetchSafeText('https://api.example.org/start', {
+      method: 'POST',
+      body: '{"x":1}',
+      contentTypeHeader: 'application/json',
+      allowedContentTypes: ['application/json'],
+      resolveHost,
+      fetchImpl,
+    });
+
+    expect(result.bodyText).toBe('{"ok":true}');
+    expect(calls).toEqual([
+      { method: 'POST', body: '{"x":1}', contentType: 'application/json' },
+      { method: 'GET', body: undefined, contentType: undefined },
+    ]);
+  });
+
+  it('preserves POST method, body, and content-type on 307 redirect', async () => {
+    const resolveHost = vi
+      .fn()
+      .mockResolvedValue([{ address: '93.184.216.34', family: 4 as const }]);
+    const calls: Array<{ method: string; body?: string; contentType?: string }> = [];
+    const fetchImpl = vi.fn<FetchLike>(async (url, init) => {
+      calls.push({
+        method: init.method,
+        body: init.body,
+        contentType: init.headers['content-type'],
+      });
+      if (url.endsWith('/start')) {
+        return makeStreamResponse('', {
+          status: 307,
+          headers: { location: 'https://api.example.org/next' },
+        });
+      }
+      return makeStreamResponse('{"ok":true}', {
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const result = await fetchSafeText('https://api.example.org/start', {
+      method: 'POST',
+      body: '{"x":1}',
+      contentTypeHeader: 'application/json',
+      allowedContentTypes: ['application/json'],
+      resolveHost,
+      fetchImpl,
+    });
+
+    expect(result.bodyText).toBe('{"ok":true}');
+    expect(calls).toEqual([
+      { method: 'POST', body: '{"x":1}', contentType: 'application/json' },
+      { method: 'POST', body: '{"x":1}', contentType: 'application/json' },
+    ]);
   });
 });
