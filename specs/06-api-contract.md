@@ -3,7 +3,7 @@
 ## 1. API Conventions & Middleware
 
 - **Framework:** Fastify 5 with `fastify-type-provider-zod` v7+ and **Zod v4 (`>=4.2`)** for compile-time and runtime request/response validation. *(Note: in `fastify-type-provider-zod` v7+, response serialization types against `z.output<T>` rather than `z.input<T>`.)*
-- **Authentication Guard:** All `/api/*` routes—except `/health`, `/api/auth/*`, and `/api/email-actions/*`—require a valid Better Auth session cookie (`401 Unauthorized` if missing/expired).
+- **Authentication Guard:** All `/api/*` routes—except `/health`, `/api/auth/*`, `/api/email-actions/*`, and `/api/webhooks/inbound-email` (HMAC/Svix verified)—require a valid Better Auth session cookie (`401 Unauthorized` if missing/expired).
 - **Authorization Guard:** All `/api/hunts/:huntId/*` routes invoke `requireHuntRole('viewer' | 'editor' | 'owner')`, verifying membership in `house_hunt_members` (`403 Forbidden` if insufficient role; `404 Not Found` if non-member to prevent hunt UUID enumeration).
 - **Error Envelope:** Standardized JSON error format:
   ```json
@@ -32,7 +32,7 @@
 | Method & Path | Min Role | Request Body / Params | Response & Behavior |
 | :--- | :--- | :--- | :--- |
 | `GET /api/hunts` | Authenticated | — | Returns caller's hunts, role (`owner`\|`editor`\|`viewer`), and active match counts. |
-| `POST /api/hunts` | Authenticated | `{ name, timezone?, digestTimeLocal?, structuredCriteria, freeFormGoals, preferencesOverride? }` | Creates `house_hunts` (top-level `timezone` & `digest_time_local`), inserts `owner` into `house_hunt_members`, synthesizes `preferences_doc` + deterministic `rendered_prompt` via `LLM_MODEL_REASONING` (stripping `annualGrossIncomeUsd`), and auto-provisions default `lihp` and `manual` sources (plus `nyc_housing_connect` when criteria overlap NYC boroughs). Returns `201`. |
+| `POST /api/hunts` | Authenticated | `{ name, timezone?, digestTimeLocal?, structuredCriteria, freeFormGoals, preferencesOverride? }` | Creates `house_hunts` (top-level `timezone`, `digest_time_local`, and unique `inbound_alias`), inserts `owner` into `house_hunt_members`, synthesizes `preferences_doc` + deterministic `rendered_prompt` via `LLM_MODEL_REASONING` (stripping `annualGrossIncomeUsd`), and auto-provisions default `inbound_email`, `lihp`, and `manual` sources (plus `nyc_housing_connect` when criteria overlap NYC boroughs). Returns `201`. |
 | `POST /api/hunts/preview-preferences` | Authenticated | `{ structuredCriteria, freeFormGoals }` | Synthesizes draft `preferences_doc` + `renderedPrompt` for Setup Wizard Step 3 before final hunt creation. |
 | `GET /api/hunts/:huntId` | `viewer+` | — | Returns hunt config (`annualGrossIncomeUsd` redacted for non-`owner` roles!), `preferences_doc`, collaborators, active sources, and (for `owner` only) pending `house_hunt_allowed_emails`. |
 | `PATCH /api/hunts/:huntId/criteria` | `owner` | `{ structuredCriteria?, timezone?, digestTimeLocal? }` | Validates and updates criteria/schedule (changes take effect on subsequent runs; retroactive re-evaluation of `seen_listings` is post-v1). |
@@ -54,13 +54,19 @@
 
 | Method & Path | Auth / Min Role | Request Body | Response & Behavior |
 | :--- | :--- | :--- | :--- |
-| `GET /api/hunts/:huntId/sources` | `owner` | — | Lists configured `ingestion_sources` and health metadata. |
+| `GET /api/hunts/:huntId/sources` | `owner` | — | Lists configured `ingestion_sources`, health metadata, and owner-only `inboundEmail` setup info (`alias`, `address`, `dailyLimit`, `receivedToday`, `pendingCount`, `latestForwardingConfirmation`). |
 | `POST /api/hunts/:huntId/sources` | `owner` | `{ adapterType, label, config, enabled }` | Registers a runnable source adapter on the hunt (`400 ADAPTER_NOT_IMPLEMENTED` for unavailable v1.1 adapters; `409 SOURCE_ALREADY_EXISTS` for duplicate `adapterType` on the same hunt; SSRF check on `config.baseUrl` and `config.portalBaseUrl`). |
 | `PATCH /api/hunts/:huntId/sources/:sourceId` | `owner` | `{ label?, config?, enabled? }` | Updates adapter settings or toggles `enabled`. |
 | `POST /api/hunts/:huntId/runs` | `owner` | `{ sourceIds?: string[] }` | Runs hunt ingestion + evaluation guarded by `pg_try_advisory_lock(hashtext(huntId))` with a bounded request timeout (`45s` default, returning `409 RUN_ALREADY_IN_PROGRESS` if locked; normal scheduled execution runs via `apps/worker` on Cloud Scheduler). |
 | `GET /api/hunts/:huntId/runs` | `owner` | `?limit=25` | Returns `pipeline_runs` telemetry (`stats`, `token_usage`, `errors`, `durationMs`) and `monthlyBudget` (`allowed`, `spentUsd`, `budgetUsd`, `remainingUsd`). |
 | `GET /api/hunts/:huntId/ops/summary` | `owner` | `?window=30d\|all` | Returns run totals, rejection reasons, triage counts, digest status, and recent feedback. Contract in [`11`](./11-hunt-monitoring.md) §3.1. |
 | `GET /api/hunts/:huntId/ops/seen-listings` | `owner` | `?outcome=&sourceId=&cursor=&limit=25` | Cursor-paginated saved and rejected listings with extracted fields, confidence, and quotes. Contract in [`11`](./11-hunt-monitoring.md) §3.2. |
+
+### 2.6 Inbound Email Webhook
+
+| Method & Path | Auth | Behavior |
+| :--- | :--- | :--- |
+| `POST /api/webhooks/inbound-email` | Cloudflare HMAC-SHA256 (`x-webhook-timestamp` + `x-webhook-signature` or `x-webhook-secret`) or Resend Svix (`svix-id`, `svix-timestamp`, `svix-signature`) | Encapsulated raw-body JSON parser (`<= 2 MB`, returns `413 PAYLOAD_TOO_LARGE` above limit). Fails closed (`503 WEBHOOK_NOT_CONFIGURED`) if no secret is set, `401 INVALID_WEBHOOK_SIGNATURE` on bad/stale signatures, `404 HUNT_NOT_FOUND` on unknown/inactive aliases, and `429 DAILY_CAP_EXCEEDED` above the hunt's local-timezone daily limit (default `50`, excluding forwarding confirmations). Deduplicates retries on `(hunt_id, provider_message_id)` (`202 { status: "duplicate" }`). Detects Gmail forwarding confirmations outside the LLM, relays code/verified Google link to the hunt owner, and persists listing alerts as `status = 'pending'` (`202 { status: "accepted", emailId }`). |
 
 ### 2.5 Zero-Login Email Action Endpoints (7-Day HMAC)
 

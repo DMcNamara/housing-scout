@@ -15,6 +15,13 @@
       "when": 1798669223503,
       "tag": "0001_add_seen_listings_evaluation_snapshot",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798752023139,
+      "tag": "0002_add_inbound_emails",
+      "breakpoints": true
     }
   ]
 }

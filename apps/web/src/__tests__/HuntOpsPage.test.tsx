@@ -484,6 +484,58 @@ describe('HuntOpsPage', () => {
     expect(screen.getByText('No listings match these choices.')).toBeTruthy();
   });
 
+  it('renders forwarded email setup card, copy button, Gmail confirmation banner, and zero severe axe violations', async () => {
+    const emailSource = makeSource({
+      id: '01950000-0000-7000-8000-000000000303',
+      adapterType: 'inbound_email',
+      label: 'Forwarded Email Alerts',
+    });
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    stubOpsApi({
+      '/sources': () =>
+        new Response(
+          JSON.stringify({
+            sources: [emailSource, makeSource()],
+            inboundEmail: {
+              alias: 'hunt-abc1234567',
+              address: 'hunt-abc1234567@inbound.example.com',
+              dailyLimit: 50,
+              receivedToday: 3,
+              pendingCount: 1,
+              latestForwardingConfirmation: {
+                receivedAt: '2026-12-30T14:00:00.000Z',
+                confirmationCode: '48291037',
+                confirmationUrl: 'https://mail-settings.google.com/mail/vf-demo',
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+
+    const { container } = renderWithClient(<HuntOpsPage huntId={huntId} />);
+    expect(await screen.findByText('hunt-abc1234567@inbound.example.com')).toBeTruthy();
+    expect(screen.getByText('3 / 50')).toBeTruthy();
+    expect(screen.getByText('48291037')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Confirm Forwarding in Gmail' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Address' }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('hunt-abc1234567@inbound.example.com');
+      expect(screen.getByText('Copied forwarding address.')).toBeTruthy();
+    });
+
+    const results = await axe(container);
+    expect(
+      results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical'),
+    ).toEqual([]);
+  });
+
   it('loads up to 100 runs on request', async () => {
     const base = makeRunsResponse();
     const [template] = base.runs;

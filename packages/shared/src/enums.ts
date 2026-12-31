@@ -25,6 +25,18 @@ export type AdapterType = (typeof ADAPTER_TYPES)[number];
 export const INGESTION_LAST_STATUSES = ['ok', 'partial', 'error'] as const;
 export type IngestionLastStatus = (typeof INGESTION_LAST_STATUSES)[number];
 
+export const INBOUND_EMAIL_PROVIDERS = ['cloudflare', 'resend'] as const;
+export type InboundEmailProvider = (typeof INBOUND_EMAIL_PROVIDERS)[number];
+
+export const INBOUND_EMAIL_STATUSES = [
+  'pending',
+  'processed',
+  'forwarding_confirmation',
+  'failed',
+  'pruned',
+] as const;
+export type InboundEmailStatus = (typeof INBOUND_EMAIL_STATUSES)[number];
+
 export const SEEN_DISPOSITIONS = [
   'matched',
   'rejected_hard_filter',

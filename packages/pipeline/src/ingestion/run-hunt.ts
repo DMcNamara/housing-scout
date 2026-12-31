@@ -4,6 +4,7 @@ import {
   eq,
   houseHunts,
   inArray,
+  inboundEmails,
   ingestionSources,
   listings,
   ne,
@@ -23,9 +24,15 @@ import {
   type PipelineTrigger,
   sanitizeCriteriaForLlm,
 } from '@housing-scout/shared';
+import { InboundEmailAdapter } from '../adapters/inbound-email-adapter.js';
 import { LihpAdapter } from '../adapters/lihp-adapter.js';
 import { NycHousingConnectAdapter } from '../adapters/nyc-housing-connect-adapter.js';
-import type { AdapterRegistry, IngestionAdapter, RawCandidate } from '../adapters/types.js';
+import type {
+  AdapterLlmUsage,
+  AdapterRegistry,
+  IngestionAdapter,
+  RawCandidate,
+} from '../adapters/types.js';
 import {
   checkMonthlyLlmBudget,
   isMonthlyBudgetExceeded,
@@ -45,13 +52,18 @@ import {
   shouldResetNotifiedAt,
 } from './hashing.js';
 
-export function createDefaultAdapterRegistry(): AdapterRegistry {
+export function createDefaultAdapterRegistry(db?: Database): AdapterRegistry {
   const lihp = new LihpAdapter();
   const nycHousingConnect = new NycHousingConnectAdapter();
-  return new Map<AdapterType, IngestionAdapter>([
+  const entries: Array<[AdapterType, IngestionAdapter]> = [
     [lihp.adapterType, lihp],
     [nycHousingConnect.adapterType, nycHousingConnect],
-  ]);
+  ];
+  if (db) {
+    const inboundEmail = new InboundEmailAdapter({ db });
+    entries.push([inboundEmail.adapterType, inboundEmail]);
+  }
+  return new Map<AdapterType, IngestionAdapter>(entries);
 }
 
 export interface RunHuntErrorContext {
@@ -127,6 +139,24 @@ function emptyTokenUsage(): PipelineTokenUsageDto {
   };
 }
 
+function mergeSingleStageUsage(
+  target: PipelineTokenUsageDto,
+  stage: 'emailSplit' | 'stage1' | 'stage2',
+  incoming: AdapterLlmUsage,
+): void {
+  const existing = target.byStage[stage];
+  if (existing) {
+    target.byStage[stage] = {
+      modelId: incoming.modelId,
+      inputTokens: existing.inputTokens + incoming.inputTokens,
+      outputTokens: existing.outputTokens + incoming.outputTokens,
+      estimatedCostUsd: Number((existing.estimatedCostUsd + incoming.estimatedCostUsd).toFixed(6)),
+    };
+  } else {
+    target.byStage[stage] = { ...incoming };
+  }
+}
+
 function mergeTokenUsage(target: PipelineTokenUsageDto, delta: PipelineTokenTotals): void {
   target.promptTokens += delta.promptTokens;
   target.completionTokens += delta.completionTokens;
@@ -135,19 +165,7 @@ function mergeTokenUsage(target: PipelineTokenUsageDto, delta: PipelineTokenTota
   for (const stage of ['stage1', 'stage2'] as const) {
     const incoming = delta.byStage[stage];
     if (!incoming) continue;
-    const existing = target.byStage[stage];
-    if (existing) {
-      target.byStage[stage] = {
-        modelId: incoming.modelId,
-        inputTokens: existing.inputTokens + incoming.inputTokens,
-        outputTokens: existing.outputTokens + incoming.outputTokens,
-        estimatedCostUsd: Number(
-          (existing.estimatedCostUsd + incoming.estimatedCostUsd).toFixed(6),
-        ),
-      };
-    } else {
-      target.byStage[stage] = { ...incoming };
-    }
+    mergeSingleStageUsage(target, stage, incoming);
   }
 }
 
@@ -186,7 +204,7 @@ export async function runHuntIngestion(
   const lockOutcome = await withHuntAdvisoryLock(db, options.huntId, async () => {
     const nowFn = options.now ?? (() => new Date());
     const runEvaluate = options.evaluateCandidate ?? defaultEvaluateCandidate;
-    const adapters = options.adapters ?? createDefaultAdapterRegistry();
+    const adapters = options.adapters ?? createDefaultAdapterRegistry(db);
     const signal = options.signal ?? new AbortController().signal;
 
     const [hunt] = await db
@@ -312,6 +330,20 @@ export async function runHuntIngestion(
             criteria: sanitizedCriteria,
             config: source.config,
             signal,
+            hasRemainingBudget: () => {
+              const spent = Number((budget.spentUsd + inRunCostUsd).toFixed(6));
+              return !isMonthlyBudgetExceeded(spent, budget.budgetUsd);
+            },
+            onLlmUsage: async (stage, usage) => {
+              tokenUsage.promptTokens += usage.inputTokens;
+              tokenUsage.completionTokens += usage.outputTokens;
+              tokenUsage.estimatedCostUsd = Number(
+                (tokenUsage.estimatedCostUsd + usage.estimatedCostUsd).toFixed(6),
+              );
+              inRunCostUsd = Number((inRunCostUsd + usage.estimatedCostUsd).toFixed(6));
+              mergeSingleStageUsage(tokenUsage, stage, usage);
+              await saveTokenUsage();
+            },
           });
         } catch (err) {
           const message = sanitizeErrorMessage(err);
@@ -338,6 +370,31 @@ export async function runHuntIngestion(
         }
 
         stats.fetched += candidates.length;
+
+        const emailProgress = new Map<
+          string,
+          { total: number; completed: number; failed: number }
+        >();
+        for (const candidate of candidates) {
+          if (!candidate.inboundEmailId) continue;
+          const entry = emailProgress.get(candidate.inboundEmailId) ?? {
+            total: 0,
+            completed: 0,
+            failed: 0,
+          };
+          entry.total += 1;
+          emailProgress.set(candidate.inboundEmailId, entry);
+        }
+
+        const markEmailCandidate = (
+          emailId: string | undefined,
+          outcome: 'completed' | 'failed',
+        ) => {
+          if (!emailId) return;
+          const entry = emailProgress.get(emailId);
+          if (!entry) return;
+          entry[outcome] += 1;
+        };
 
         for (const candidate of candidates) {
           if (signal.aborted) break;
@@ -371,6 +428,7 @@ export async function runHuntIngestion(
               .where(eq(seenListings.id, existingSeen.id));
             stats.skippedSeen += 1;
             candidatesProcessed += 1;
+            markEmailCandidate(candidate.inboundEmailId, 'completed');
             continue;
           }
 
@@ -453,9 +511,11 @@ export async function runHuntIngestion(
 
                 stats.skippedSeen += 1;
                 candidatesProcessed += 1;
+                markEmailCandidate(candidate.inboundEmailId, 'completed');
                 continue;
               }
             } catch (err) {
+              markEmailCandidate(candidate.inboundEmailId, 'failed');
               recordSourceError({
                 sourceId: source.id,
                 adapterType: source.adapterType,
@@ -515,6 +575,7 @@ export async function runHuntIngestion(
               stage: 'persist',
               code: 'PERSIST_FAILED',
             });
+            markEmailCandidate(candidate.inboundEmailId, 'failed');
             continue;
           }
 
@@ -588,6 +649,7 @@ export async function runHuntIngestion(
                 code: 'EVALUATION_FAILED',
               });
             }
+            markEmailCandidate(candidate.inboundEmailId, 'failed');
             continue;
           }
 
@@ -772,7 +834,9 @@ export async function runHuntIngestion(
               }
             });
             candidatesProcessed += 1;
+            markEmailCandidate(candidate.inboundEmailId, 'completed');
           } catch (err) {
+            markEmailCandidate(candidate.inboundEmailId, 'failed');
             recordSourceError({
               sourceId: source.id,
               adapterType: source.adapterType,
@@ -789,6 +853,22 @@ export async function runHuntIngestion(
               stage: 'persist',
               code: 'PERSIST_FAILED',
             });
+          }
+        }
+
+        // Crash-safe ack: mark an inbound email processed only when every emitted candidate
+        // completed cleanly (aborted or partially failed emails remain pending to retry).
+        for (const [emailId, progress] of emailProgress) {
+          if (progress.completed === progress.total && progress.failed === 0) {
+            await db
+              .update(inboundEmails)
+              .set({
+                status: 'processed',
+                candidatesExtracted: progress.total,
+                errorMessage: null,
+                processedAt: nowFn(),
+              })
+              .where(eq(inboundEmails.id, emailId));
           }
         }
 

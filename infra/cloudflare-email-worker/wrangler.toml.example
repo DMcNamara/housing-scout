@@ -1,0 +1,10 @@
+name = "housing-scout-inbound-email"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[vars]
+# Replace with your deployed Housing Scout API webhook URL:
+# WEBHOOK_URL = "https://housing-scout-api.example.com/api/webhooks/inbound-email"
+
+# Set the shared HMAC secret with:
+#   wrangler secret put INBOUND_EMAIL_WEBHOOK_SECRET

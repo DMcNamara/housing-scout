@@ -257,7 +257,11 @@ describe('M3 hunts, RBAC, income redaction & collaborator allowlist integration'
       const huntId = created.hunt.id;
       expect(created.hunt.role).toBe('owner');
       expect(created.hunt.structuredCriteria.eligibility.annualGrossIncomeUsd).toBe(42750);
-      expect(created.sources.map((s) => s.adapterType).sort()).toEqual(['lihp', 'manual']);
+      expect(created.sources.map((s) => s.adapterType).sort()).toEqual([
+        'inbound_email',
+        'lihp',
+        'manual',
+      ]);
       expect(created.allowedEmails).toEqual([]);
       const ownerMemberId = created.members[0]?.id;
       expect(ownerMemberId).toBeTruthy();
@@ -614,6 +618,7 @@ describe('M3 hunts, RBAC, income redaction & collaborator allowlist integration'
       expect(nycCreateRes.statusCode).toBe(201);
       const nycCreated = nycCreateRes.json() as HuntDetailResponse;
       expect(nycCreated.sources.map((s) => s.adapterType).sort()).toEqual([
+        'inbound_email',
         'lihp',
         'manual',
         'nyc_housing_connect',

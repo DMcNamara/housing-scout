@@ -8,6 +8,8 @@ import {
   type HouseHuntMemoryDoc,
   HUD_PROGRAMS,
   HUNT_ROLES,
+  INBOUND_EMAIL_PROVIDERS,
+  INBOUND_EMAIL_STATUSES,
   INGESTION_LAST_STATUSES,
   INVITE_ROLES,
   JUDGE_TIERS,
@@ -115,6 +117,10 @@ export const houseHunts = pgTable(
     timezone: text('timezone').notNull().default('America/New_York'),
     digestTimeLocal: text('digest_time_local').notNull().default('08:00'),
     lastDigestSentLocalDate: date('last_digest_sent_local_date'),
+    inboundAlias: text('inbound_alias')
+      .notNull()
+      .unique()
+      .default(sql`'hunt-' || substr(md5(gen_random_uuid()::text), 1, 10)`),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -124,6 +130,7 @@ export const houseHunts = pgTable(
       'house_hunts_digest_time_local_check',
       sql`${table.digestTimeLocal} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`,
     ),
+    check('house_hunts_inbound_alias_check', sql`${table.inboundAlias} ~ '^hunt-[a-z0-9]{10}$'`),
   ],
 );
 
@@ -187,6 +194,44 @@ export const ingestionSources = pgTable(
   (table) => [
     enumCheck('ingestion_sources_adapter_type_check', table.adapterType, ADAPTER_TYPES),
     enumCheck('ingestion_sources_last_status_check', table.lastStatus, INGESTION_LAST_STATUSES),
+  ],
+);
+
+export const inboundEmails = pgTable(
+  'inbound_emails',
+  {
+    id: uuidv7Pk(),
+    huntId: uuid('hunt_id')
+      .notNull()
+      .references(() => houseHunts.id, { onDelete: 'cascade' }),
+    provider: text('provider', { enum: INBOUND_EMAIL_PROVIDERS }).notNull(),
+    providerMessageId: text('provider_message_id').notNull(),
+    fromAddress: text('from_address').notNull(),
+    toAddress: text('to_address').notNull(),
+    subject: text('subject').notNull(),
+    textBody: text('text_body'),
+    htmlBody: text('html_body'),
+    status: text('status', { enum: INBOUND_EMAIL_STATUSES }).notNull().default('pending'),
+    confirmationUrl: text('confirmation_url'),
+    confirmationCode: text('confirmation_code'),
+    candidatesExtracted: integer('candidates_extracted').notNull().default(0),
+    errorMessage: text('error_message'),
+    receivedLocalDate: date('received_local_date').notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+    prunedAt: timestamp('pruned_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('inbound_emails_hunt_provider_msg_uq').on(table.huntId, table.providerMessageId),
+    index('inbound_emails_hunt_status_received_idx').on(
+      table.huntId,
+      table.status,
+      table.receivedAt,
+    ),
+    index('inbound_emails_hunt_local_date_idx').on(table.huntId, table.receivedLocalDate),
+    index('inbound_emails_prune_idx').on(table.processedAt).where(sql`${table.prunedAt} IS NULL`),
+    enumCheck('inbound_emails_provider_check', table.provider, INBOUND_EMAIL_PROVIDERS),
+    enumCheck('inbound_emails_status_check', table.status, INBOUND_EMAIL_STATUSES),
   ],
 );
 

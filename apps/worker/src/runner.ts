@@ -4,6 +4,7 @@ import {
   type evaluateCandidate as defaultEvaluateCandidate,
   type EmailSender,
   type HuntDigestResult,
+  pruneOldInboundEmailBodies,
   type RunHuntIngestionResult,
   runHuntIngestion,
   sendHuntDailyDigest,
@@ -237,6 +238,21 @@ export async function runWorker(
     });
   }
 
+  // Reclaim raw inbound email bodies older than 30 days without failing the ingest run.
+  await tracer.startActiveSpan('worker.inbound_email.prune', async (span) => {
+    try {
+      const prunedCount = await pruneOldInboundEmailBodies(db, { now: options.now?.() });
+      span.setAttribute('inbound_email.pruned_count', prunedCount);
+      span.setStatus({ code: SpanStatusCode.OK });
+    } catch (err) {
+      Sentry.captureException(err, { tags: { stage: 'inbound_email_prune' } });
+      span.recordException(err instanceof Error ? err : new Error(String(err)));
+      span.setStatus({ code: SpanStatusCode.ERROR });
+    } finally {
+      span.end();
+    }
+  });
+
   return summary;
 }
 
@@ -399,6 +415,21 @@ export async function runDigestWorker(
       }
     });
   }
+
+  // Reclaim raw inbound email bodies older than 30 days without failing the ingest run.
+  await tracer.startActiveSpan('worker.inbound_email.prune', async (span) => {
+    try {
+      const prunedCount = await pruneOldInboundEmailBodies(db, { now: options.now?.() });
+      span.setAttribute('inbound_email.pruned_count', prunedCount);
+      span.setStatus({ code: SpanStatusCode.OK });
+    } catch (err) {
+      Sentry.captureException(err, { tags: { stage: 'inbound_email_prune' } });
+      span.recordException(err instanceof Error ? err : new Error(String(err)));
+      span.setStatus({ code: SpanStatusCode.ERROR });
+    } finally {
+      span.end();
+    }
+  });
 
   return summary;
 }

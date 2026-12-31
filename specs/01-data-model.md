@@ -2,7 +2,7 @@
 
 > **Related ADRs:** [ADR-0001](../docs/adr/0001-postgresql-18-native-uuidv7.md), [ADR-0002](../docs/adr/0002-text-check-constraints-over-pgenum.md), [ADR-0003](../docs/adr/0003-split-invitations-table-capability-tokens.md), [ADR-0005](../docs/adr/0005-seen-listings-content-hash-deduplication.md)
 
-> **v1 MVP Schema (13 Tables):** 4 Better Auth identity tables (`users`, `sessions`, `accounts`, `verifications`) + 9 domain tables (`house_hunts`, `house_hunt_members`, `house_hunt_allowed_emails`, `ingestion_sources`, `seen_listings`, `listings`, `listing_feedback`, `pipeline_runs`, `hud_income_limits`). `house_hunt_memory_versions`, `inbound_emails`, `jobs`, `digests`, and `digest_deliveries` are deferred to v1.1/v1.5.
+> **v1 Schema (14 Tables):** 4 Better Auth identity tables (`users`, `sessions`, `accounts`, `verifications`) + 10 domain tables (`house_hunts`, `house_hunt_members`, `house_hunt_allowed_emails`, `ingestion_sources`, `inbound_emails`, `seen_listings`, `listings`, `listing_feedback`, `pipeline_runs`, `hud_income_limits`). `house_hunt_memory_versions`, `jobs`, `digests`, and `digest_deliveries` are deferred to v1.5/v2.
 
 ## 1. Schema Conventions & Helpers
 
@@ -137,6 +137,7 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `timezone` | `text` | `NOT NULL` | `DEFAULT 'America/New_York'` (validated IANA timezone used across all deadline, rate-limit, and digest calculations) |
 | `digest_time_local` | `text` | `NOT NULL` | `DEFAULT '08:00'` (`CHECK (digest_time_local ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$')`, DST-safe local delivery time) |
 | `last_digest_sent_local_date` | `date` | `NULL` | Calendar date (in `timezone`) of last delivered daily digest; prevents duplicate sends across DST shifts or retries |
+| `inbound_alias` | `text` | `NOT NULL` | `UNIQUE`, `CHECK (inbound_alias ~ '^hunt-[a-z0-9]{10}$')` (DB default `'hunt-' \|\| substr(md5(gen_random_uuid()::text), 1, 10)`); used as local-part of per-hunt forwarding address |
 | `is_active` | `boolean` | `NOT NULL` | `DEFAULT true` |
 | `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
 | `updated_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
@@ -179,6 +180,36 @@ export const VOUCHER_TYPES = ['section_8', 'mrvp', 'cityfheps', 'other'] as cons
 | `last_status` | `text` | `NULL` | `'ok' | 'partial' | 'error'` |
 | `last_error` | `text` | `NULL` | Sanitized error diagnostic |
 | `created_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
+
+### 4.4b `inbound_emails`
+Durable queue and audit table for forwarded saved-search alert emails (`POST /api/webhooks/inbound-email`) consumed by `InboundEmailAdapter`:
+
+| Column | Type | Null | Constraints / Notes |
+| :--- | :--- | :--- | :--- |
+| `id` | `uuid` | `NOT NULL` | `PRIMARY KEY DEFAULT uuidv7()` |
+| `hunt_id` | `uuid` | `NOT NULL` | `REFERENCES house_hunts(id) ON DELETE CASCADE` |
+| `provider` | `text` | `NOT NULL` | `CHECK (provider IN ('cloudflare', 'resend'))` |
+| `provider_message_id` | `text` | `NOT NULL` | Upstream message ID (`UNIQUE (hunt_id, provider_message_id)` for retry dedup) |
+| `from_address` | `text` | `NOT NULL` | Sender address |
+| `to_address` | `text` | `NOT NULL` | Primary recipient address |
+| `subject` | `text` | `NOT NULL` | Email subject |
+| `text_body` | `text` | `NULL` | Plain-text body (cleared after 30 days) |
+| `html_body` | `text` | `NULL` | HTML body (cleared after 30 days) |
+| `status` | `text` | `NOT NULL` | `DEFAULT 'pending'`, `CHECK (status IN ('pending', 'processed', 'forwarding_confirmation', 'failed', 'pruned'))` |
+| `confirmation_url` | `text` | `NULL` | Verified Google forwarding confirmation URL (when `status = 'forwarding_confirmation'`) |
+| `confirmation_code` | `text` | `NULL` | Extracted Gmail confirmation code |
+| `candidates_extracted` | `integer` | `NOT NULL` | `DEFAULT 0` |
+| `error_message` | `text` | `NULL` | Sanitized diagnostic when `status = 'failed'` |
+| `received_local_date` | `date` | `NOT NULL` | Local date in `house_hunts.timezone` for daily cap accounting |
+| `received_at` | `timestamptz` | `NOT NULL` | `DEFAULT now()` |
+| `processed_at` | `timestamptz` | `NULL` | Set when splitting/evaluation finishes or confirmation is relayed |
+| `pruned_at` | `timestamptz` | `NULL` | Set when 30-day retention prunes `text_body` and `html_body` |
+
+- **Constraints & Indexes:**
+  - `UNIQUE (hunt_id, provider_message_id)`
+  - Index on `(hunt_id, status, received_at)`
+  - Index on `(hunt_id, received_local_date)`
+  - Partial index on `(processed_at) WHERE pruned_at IS NULL`
 
 ### 4.5 `seen_listings`
 | Column | Type | Null | Constraints / Notes |
@@ -285,4 +316,4 @@ Stores statutory annual household income limits (in USD) so deterministic AMI el
 
 To keep 1–3 active hunts safely under Neon's 500 MB Free Tier limit over multi-year usage:
 1. `listings.raw_text` is normalized plain text (HTML tags, scripts, and inline styles stripped prior to persistence, capped at `32 KB` per listing).
-2. *(v1.1 when `inbound_email` is added)* Nightly worker prunes `inbound_emails.html_body` and `inbound_emails.text_body` 30 days after processing.
+2. `apps/worker` prunes `inbound_emails.html_body` and `inbound_emails.text_body` 30 days after `processed_at`, setting `pruned_at` and updating `'processed'` rows to `'pruned'` while keeping `'failed'` and `'forwarding_confirmation'` terminal statuses.
