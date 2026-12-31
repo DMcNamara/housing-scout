@@ -286,6 +286,7 @@ describe('HuntOpsPage', () => {
     expect(await screen.findByRole('heading', { name: 'LIHP Nassau & Suffolk' })).toBeTruthy();
     expect(screen.getByText('Manual On-Demand')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Add NYC Housing Connect' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add Housing Navigator MA' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Pause Source' })).toHaveLength(1);
     expect(screen.getByText('Within Budget')).toBeTruthy();
     expect(screen.getByText('12 fetched · 10 unchanged')).toBeTruthy();
@@ -343,6 +344,60 @@ describe('HuntOpsPage', () => {
     });
     expect(screen.queryByRole('button', { name: 'Add NYC Housing Connect' })).toBeNull();
     expect(screen.getByRole('heading', { name: 'NYC Housing Connect' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add Housing Navigator MA' })).toBeTruthy();
+  });
+
+  it('adds Housing Navigator MA via POST /sources and hides its button once present', async () => {
+    const sources: IngestionSourceDetailDto[] = [makeSource()];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/hunts/${huntId}`)) {
+        return new Response(JSON.stringify(makeDetail('owner')), { status: 200 });
+      }
+      if (url.endsWith(`/api/hunts/${huntId}/sources`) && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as {
+          adapterType: 'housing_navigator_ma';
+          label: string;
+        };
+        const created = makeSource({
+          id: '01950000-0000-7000-8000-000000000398',
+          adapterType: body.adapterType,
+          label: body.label,
+          lastRunAt: null,
+          lastStatus: null,
+        });
+        sources.push(created);
+        return new Response(JSON.stringify({ source: created }), { status: 201 });
+      }
+      if (url.endsWith(`/api/hunts/${huntId}/sources`)) {
+        return new Response(JSON.stringify({ sources: [...sources] }), { status: 200 });
+      }
+      if (url.includes(`/api/hunts/${huntId}/runs`)) {
+        return new Response(JSON.stringify(makeRunsResponse()), { status: 200 });
+      }
+      if (url.includes('/ops/summary')) {
+        return new Response(JSON.stringify(makeSummary()), { status: 200 });
+      }
+      if (url.includes('/ops/seen-listings')) {
+        return new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { container } = renderWithClient(<HuntOpsPage huntId={huntId} />);
+    const addBtn = await screen.findByRole('button', { name: 'Add Housing Navigator MA' });
+    fireEvent.click(addBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Added "Housing Navigator MA"/)).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: 'Add Housing Navigator MA' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Housing Navigator MA' })).toBeTruthy();
+
+    const results = await axe(container);
+    expect(
+      results.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical'),
+    ).toEqual([]);
   });
 
   it('toggles source enabled and handles 409 RUN_ALREADY_IN_PROGRESS', async () => {

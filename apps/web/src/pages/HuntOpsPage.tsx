@@ -35,10 +35,14 @@ const ADAPTER_LABELS: Record<AdapterType, string> = {
   inbound_email: 'Forwarded Email Alerts (v1.1)',
   nys_housing: 'NY Housing Search (v1.1)',
   nyc_housing_connect: 'NYC Housing Connect',
-  housing_navigator_ma: 'Housing Navigator MA (v1.1)',
+  housing_navigator_ma: 'Housing Navigator MA',
 };
 
-const RUNNABLE_SCHEDULED_ADAPTER_LIST = ['lihp', 'nyc_housing_connect'] as const;
+const RUNNABLE_SCHEDULED_ADAPTER_LIST = [
+  'lihp',
+  'nyc_housing_connect',
+  'housing_navigator_ma',
+] as const;
 const RUNNABLE_SCHEDULED_ADAPTERS: ReadonlySet<AdapterType> = new Set(
   RUNNABLE_SCHEDULED_ADAPTER_LIST,
 );

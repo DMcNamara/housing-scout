@@ -140,6 +140,6 @@ Full specification: [`11-hunt-monitoring.md`](./11-hunt-monitoring.md).
 ## Post-MVP Roadmap (Deferred)
 
 - **Monitoring follow-ups (as usage shows a need):** `hunt_activity_events`, `pipeline_run_items`, raw text for rejected listings, alerts, and owner re-evaluate/force-save actions ([`11`](./11-hunt-monitoring.md) §1).
-- **v1.1 (Multi-Source Expansion):** Add `infra/cloudflare-email-worker/` (`inbound_email` + Gmail forwarding confirmation relay + multi-listing splitter), `NysHousingSearchAdapter`, `HousingNavigatorMaAdapter`, ZIP-centroid radius search, and cross-source dedup across distinct `seen_listing_id`.
+- **v1.1 (Multi-Source Expansion):** Add `infra/cloudflare-email-worker/` (`inbound_email` + Gmail forwarding confirmation relay + multi-listing splitter), `NysHousingSearchAdapter`, ZIP-centroid radius search, and cross-source dedup across distinct `seen_listing_id`.
 - **v1.5 (Adaptive Memory):** Reintroduce `house_hunt_memory_versions`, Stage 3 feedback mining with parent-row `FOR UPDATE` locking and `hard_constraint` immutability, 40-rule compaction, and 1-click rollback.
 - **v2:** Automated annual HUD `AmiLookupService`, criteria-change re-evaluation of stored `seen_listings`, PDF brochure parsing, and optional `digests`/`digest_deliveries` + email-reply parsing / `jobs` queue if volume warrants.

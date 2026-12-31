@@ -1,4 +1,5 @@
 export const PIPELINE_PACKAGE_VERSION = '0.1.0';
+export * from './adapters/housing-navigator-ma-adapter.js';
 export * from './adapters/lihp-adapter.js';
 export * from './adapters/nyc-housing-connect-adapter.js';
 export * from './adapters/types.js';

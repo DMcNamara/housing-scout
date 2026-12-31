@@ -13,6 +13,7 @@ import {
 } from '@housing-scout/db';
 import {
   synthesizePreferences as defaultSynthesizePreferences,
+  hasMaJurisdiction,
   resolveNycBoroughIdsFromCriteria,
   type SynthesizePreferencesFn,
 } from '@housing-scout/pipeline';
@@ -267,6 +268,7 @@ export function registerHuntRoutes(app: FastifyInstance, options: RegisterHuntRo
 
         const includeNycHousingConnect =
           resolveNycBoroughIdsFromCriteria(request.body.structuredCriteria).length > 0;
+        const includeHousingNavigatorMa = hasMaJurisdiction(request.body.structuredCriteria);
 
         await tx.insert(ingestionSources).values([
           {
@@ -282,6 +284,17 @@ export function registerHuntRoutes(app: FastifyInstance, options: RegisterHuntRo
                   huntId: created.id,
                   adapterType: 'nyc_housing_connect' as const,
                   label: 'NYC Housing Connect',
+                  config: {},
+                  enabled: true,
+                },
+              ]
+            : []),
+          ...(includeHousingNavigatorMa
+            ? [
+                {
+                  huntId: created.id,
+                  adapterType: 'housing_navigator_ma' as const,
+                  label: 'Housing Navigator MA',
                   config: {},
                   enabled: true,
                 },

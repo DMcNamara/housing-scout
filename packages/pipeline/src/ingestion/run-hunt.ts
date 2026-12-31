@@ -23,6 +23,7 @@ import {
   type PipelineTrigger,
   sanitizeCriteriaForLlm,
 } from '@housing-scout/shared';
+import { HousingNavigatorMaAdapter } from '../adapters/housing-navigator-ma-adapter.js';
 import { LihpAdapter } from '../adapters/lihp-adapter.js';
 import { NycHousingConnectAdapter } from '../adapters/nyc-housing-connect-adapter.js';
 import type { AdapterRegistry, IngestionAdapter, RawCandidate } from '../adapters/types.js';
@@ -48,9 +49,11 @@ import {
 export function createDefaultAdapterRegistry(): AdapterRegistry {
   const lihp = new LihpAdapter();
   const nycHousingConnect = new NycHousingConnectAdapter();
+  const housingNavigatorMa = new HousingNavigatorMaAdapter();
   return new Map<AdapterType, IngestionAdapter>([
     [lihp.adapterType, lihp],
     [nycHousingConnect.adapterType, nycHousingConnect],
+    [housingNavigatorMa.adapterType, housingNavigatorMa],
   ]);
 }
 
