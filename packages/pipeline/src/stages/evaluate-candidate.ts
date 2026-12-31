@@ -28,6 +28,8 @@ export interface EvaluateCandidateInput {
   location?: ListingLocationHint;
   hudLimits?: HudLimitPair;
   forcePersist?: boolean;
+  /** Cancels in-flight LLM calls. */
+  abortSignal?: AbortSignal;
   budgetStatus?: {
     spentUsd: number;
     budgetUsd: number;
@@ -166,7 +168,7 @@ export async function evaluateCandidate(
         state: input.location?.state ?? undefined,
         rawText: input.rawText,
       },
-      { runner: deps.runner, modelId: fastModelId },
+      { runner: deps.runner, modelId: fastModelId, abortSignal: input.abortSignal },
     ),
   );
 
@@ -207,7 +209,7 @@ export async function evaluateCandidate(
         mandatoryVerifyQuestions: hardFilter.mandatoryVerifyQuestions,
         budgetStatus: input.budgetStatus,
       },
-      { runner: deps.runner, modelId: reasoningModelId },
+      { runner: deps.runner, modelId: reasoningModelId, abortSignal: input.abortSignal },
     ),
   );
 

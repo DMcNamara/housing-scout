@@ -12,3 +12,4 @@ specs
 *.log
 *.tsbuildinfo
 .DS_Store
+gha-creds-*.json

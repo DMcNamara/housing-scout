@@ -22,6 +22,11 @@ export interface EmailSender {
 
 const DEFAULT_FROM = 'Housing Scout <noreply@housingscout.local>';
 
+function resolveDefaultFrom(): string {
+  // `||` (not `??`) so a blank `EMAIL_FROM=` line still falls through.
+  return process.env.EMAIL_FROM?.trim() || DEFAULT_FROM;
+}
+
 export interface SmtpMailpitOptions {
   host?: string;
   port?: number;
@@ -38,7 +43,7 @@ export class SmtpMailpitEmailSender implements EmailSender {
   constructor(options: SmtpMailpitOptions = {}) {
     const host = options.host ?? process.env.SMTP_HOST ?? 'localhost';
     const port = options.port ?? Number(process.env.SMTP_PORT ?? 1025);
-    this.defaultFrom = options.defaultFrom ?? process.env.EMAIL_FROM ?? DEFAULT_FROM;
+    this.defaultFrom = options.defaultFrom ?? resolveDefaultFrom();
     this.transporter = nodemailer.createTransport({
       host,
       port,
@@ -73,7 +78,7 @@ export class ResendEmailSender implements EmailSender {
 
   constructor(options: ResendEmailSenderOptions) {
     this.client = new Resend(options.apiKey);
-    this.defaultFrom = options.defaultFrom ?? process.env.EMAIL_FROM ?? DEFAULT_FROM;
+    this.defaultFrom = options.defaultFrom ?? resolveDefaultFrom();
   }
 
   async send(message: EmailMessage): Promise<EmailSendResult> {

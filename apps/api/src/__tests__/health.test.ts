@@ -42,7 +42,8 @@ describe('GET /health', () => {
         url: '/__test/protocol',
         headers: {
           'x-forwarded-proto': 'https',
-          'x-forwarded-for': '203.0.113.10',
+          // The first entry is client-supplied; Cloud Run appends the real address last.
+          'x-forwarded-for': '1.2.3.4, 203.0.113.10',
         },
       });
       expect(res.statusCode).toBe(200);

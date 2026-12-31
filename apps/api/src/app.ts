@@ -49,7 +49,9 @@ export interface BuildAppOptions {
 
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
   const app = Fastify({
-    trustProxy: true,
+    // Trust only the immediate peer (Cloud Run's front end), so `request.ip` is the address it
+    // appended rather than a client-supplied one. Fastify ignores numeric hop counts.
+    trustProxy: (_address, hop) => hop === 0,
     logger: options.logger
       ? {
           serializers: {
