@@ -26,6 +26,11 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push'))
     runs-on: ubuntu-latest
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION || 'us-east1' }}
+      REPO: ${{ vars.GCP_ARTIFACT_REPO || 'housing-scout' }}
+      TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,11 +47,22 @@ jobs:
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v2
 
+      - name: Build & push images to Artifact Registry
+        env:
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+        run: |
+          set -euo pipefail
+          REGISTRY="${REGION}-docker.pkg.dev"
+          gcloud auth configure-docker "${REGISTRY}" --quiet
+          for app in api worker; do
+            image="${REGISTRY}/${PROJECT_ID}/${REPO}/housing-scout-${app}:${TAG}"
+            # Same build arg for both targets, so the worker reuses the API's build stage.
+            docker build --target "runtime-${app}" --build-arg VITE_SENTRY_DSN -t "${image}" .
+            docker push "${image}"
+          done
+
       - name: Deploy API, migration job & worker job
         env:
-          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-          REGION: ${{ vars.GCP_REGION || 'us-east1' }}
-          REPO: ${{ vars.GCP_ARTIFACT_REPO || 'housing-scout' }}
           RUNTIME_SA: ${{ vars.GCP_RUNTIME_SERVICE_ACCOUNT }}
           # A secret, because variables are printed unmasked in public Actions logs.
           BOOTSTRAP_ADMIN_EMAILS: ${{ secrets.BOOTSTRAP_ADMIN_EMAILS }}
@@ -54,6 +70,4 @@ jobs:
           WEB_APP_URL: ${{ vars.WEB_APP_URL }}
           BETTER_AUTH_URL: ${{ vars.BETTER_AUTH_URL }}
           LLM_MONTHLY_BUDGET_USD: ${{ vars.LLM_MONTHLY_BUDGET_USD || '10' }}
-          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
-          TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: ./scripts/deploy-cloudrun.sh
